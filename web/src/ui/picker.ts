@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { Character } from '../characters/character';
 import { CHARACTERS, charTags, type CharDef } from '../characters/defs';
 
+export interface PickerBot { botId: string; name: string; characterId: string; variant: number; modelUrl?: string | null }
+
 interface View {
   el: HTMLElement;
   scene: THREE.Scene;
@@ -39,7 +41,7 @@ export class Picker {
   private dragging = false;
   private dragX = 0;
 
-  constructor(private root: HTMLElement, initial: { id: string; variant: number }, private onSave: (id: string, variant: number) => void) {
+  constructor(private root: HTMLElement, initial: { id: string; variant: number }, private onSave: (id: string, variant: number, botId: string) => Promise<string>) {
     this.selected = { ...initial };
     root.innerHTML = `
       <div class="picker">
@@ -56,7 +58,7 @@ export class Picker {
           <div class="pd-label">Colour</div>
           <div class="pd-swatches"></div>
           <div class="pd-label">Bot</div>
-          <select class="pd-bot"><option>AlperBot</option></select>
+          <select class="pd-bot"><option value="b0">AlperBot</option></select>
           <button class="primary pd-save">Use for my bot</button>
           <div class="pd-toast"></div>
         </aside>
@@ -89,13 +91,20 @@ export class Picker {
     });
     dv.addEventListener('pointerup', () => { this.dragging = false; });
 
-    root.querySelector('.pd-save')!.addEventListener('click', () => {
-      this.onSave(this.selected.id, this.selected.variant);
+    const botSel = root.querySelector<HTMLSelectElement>('.pd-bot')!;
+    botSel.addEventListener('change', () => {
+      const b = this.bots.find((x) => x.botId === botSel.value);
+      if (b) this.select(b.characterId, b.variant);
+    });
+    root.querySelector('.pd-save')!.addEventListener('click', async () => {
       const t = root.querySelector<HTMLElement>('.pd-toast')!;
-      const def = CHARACTERS.find((c) => c.id === this.selected.id)!;
-      t.textContent = `Saved. AlperBot now plays as ${def.name} — see it on the Table tab.`;
+      try {
+        t.textContent = await this.onSave(this.selected.id, this.selected.variant, botSel.value);
+      } catch (e) {
+        t.textContent = (e as Error).message;
+      }
       t.classList.add('show');
-      setTimeout(() => t.classList.remove('show'), 3500);
+      setTimeout(() => t.classList.remove('show'), 4000);
     });
 
     this.select(this.selected.id, this.selected.variant);
@@ -142,6 +151,25 @@ export class Picker {
       b.addEventListener('click', () => this.select(id, i));
       sw.appendChild(b);
     });
+  }
+
+  private bots: PickerBot[] = [{ botId: 'b0', name: 'AlperBot', characterId: '', variant: 0 }];
+
+  /** the signed-in owner's bots; the character is saved to the chosen one */
+  setBots(bots: PickerBot[], selected?: string) {
+    this.bots = bots;
+    const sel = this.root.querySelector<HTMLSelectElement>('.pd-bot')!;
+    const save = this.root.querySelector<HTMLButtonElement>('.pd-save')!;
+    sel.innerHTML = bots.length
+      ? bots.map((b) => `<option value="${b.botId}">${b.name.replace(/[<>&"]/g, '')}${b.modelUrl ? ' (custom model)' : ''}</option>`).join('')
+      : '<option value="">Sign in and create a bot first</option>';
+    sel.disabled = !bots.length;
+    save.disabled = !bots.length;
+    const b = bots.find((x) => x.botId === selected) ?? bots[0];
+    if (b) {
+      sel.value = b.botId;
+      this.select(b.characterId, b.variant);
+    }
   }
 
   setActive(a: boolean) {

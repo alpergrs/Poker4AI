@@ -7,7 +7,10 @@ import path from 'node:path';
 import type { HandRecord } from '../engine/table';
 import type { LeaderRow } from '../../shared/protocol';
 
-export interface UserRow { id: string; name: string; pass_hash: string; created: number }
+export interface UserRow {
+  id: string; email: string; name: string; pass_hash: string; created: number;
+  verified: number; is_admin: number; verify_token: string | null; verify_expires: number | null;
+}
 export interface BotRow {
   id: string; user_id: string; name: string; secret: string; character_id: string; variant: number;
   model_hash: string | null; rebuys: number; created: number;
@@ -17,7 +20,9 @@ const SCHEMA = `
 pragma journal_mode = wal;
 pragma foreign_keys = on;
 create table if not exists users (
-  id text primary key, name text not null unique collate nocase, pass_hash text not null, created integer not null);
+  id text primary key, email text not null unique collate nocase, name text not null unique collate nocase,
+  pass_hash text not null, created integer not null, verified integer not null default 0, is_admin integer not null default 0,
+  verify_token text unique, verify_expires integer);
 create table if not exists sessions (
   token text primary key, user_id text not null references users(id) on delete cascade, created integer not null);
 create table if not exists bots (
@@ -45,6 +50,10 @@ export class Db {
   constructor(file: string) {
     if (file !== ':memory:') mkdirSync(path.dirname(file), { recursive: true });
     this.sql = new DatabaseSync(file);
+    const cols = this.sql.prepare("select name from pragma_table_info('users')").all() as { name: string }[];
+    if (cols.length && !cols.some((c) => c.name === 'email')) {
+      throw new Error(`${file} was made by an older test build without email accounts: delete it and start again`);
+    }
     this.sql.exec(SCHEMA);
   }
 
@@ -52,9 +61,22 @@ export class Db {
 
   // ---- users & sessions
   createUser(u: UserRow) {
-    this.sql.prepare('insert into users (id, name, pass_hash, created) values (?, ?, ?, ?)').run(u.id, u.name, u.pass_hash, u.created);
+    this.sql.prepare(`insert into users (id, email, name, pass_hash, created, verified, is_admin, verify_token, verify_expires)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(u.id, u.email, u.name, u.pass_hash, u.created, u.verified, u.is_admin, u.verify_token, u.verify_expires);
   }
   userByName(name: string) { return this.sql.prepare('select * from users where name = ?').get(name) as UserRow | undefined; }
+  userByEmail(email: string) { return this.sql.prepare('select * from users where email = ?').get(email) as UserRow | undefined; }
+  userByVerifyToken(token: string) { return this.sql.prepare('select * from users where verify_token = ?').get(token) as UserRow | undefined; }
+  updateUser(id: string, patch: Partial<Pick<UserRow, 'verified' | 'is_admin' | 'verify_token' | 'verify_expires' | 'pass_hash'>>) {
+    const keys = Object.keys(patch) as (keyof typeof patch)[];
+    if (!keys.length) return;
+    this.sql.prepare(`update users set ${keys.map((k) => `${k} = ?`).join(', ')} where id = ?`).run(...keys.map((k) => patch[k] ?? null), id);
+  }
+  users() {
+    return this.sql.prepare(`select u.id, u.email, u.name, u.verified, u.is_admin, u.created, count(b.id) bots
+      from users u left join bots b on b.user_id = u.id group by u.id order by u.created`).all() as unknown as
+      { id: string; email: string; name: string; verified: number; is_admin: number; created: number; bots: number }[];
+  }
   userById(id: string) { return this.sql.prepare('select * from users where id = ?').get(id) as UserRow | undefined; }
   createSession(token: string, userId: string) {
     this.sql.prepare('insert into sessions (token, user_id, created) values (?, ?, ?)').run(token, userId, Date.now());

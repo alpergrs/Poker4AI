@@ -5,6 +5,7 @@ import type { BotRow, Db } from './db';
 
 export interface Conn {
   send(msg: object): void;
+  close?(): void;
 }
 export interface WatchConn extends Conn {
   userId?: string;
@@ -88,6 +89,14 @@ export class Lobby {
     this.botConns.set(botId, conn);
   }
 
+  /** end a bot's connection (e.g. its secret was rotated); its seat is held as for any disconnect */
+  kickBot(botId: string, code: string, message: string) {
+    const c = this.botConns.get(botId);
+    if (!c) return;
+    c.send({ type: 'error', code, message, fatal: true } satisfies BotServerMsg);
+    c.close?.();
+  }
+
   detachBot(botId: string, conn: Conn) {
     if (this.botConns.get(botId) !== conn) return;
     this.botConns.delete(botId);
@@ -101,8 +110,18 @@ export class Lobby {
   }
 
   /** seat a bot: at its current table (reconnect), a requested table, or the fullest table with room */
+  /** how many of this owner's bots sit at a table */
+  private ownerCount(t: Table, ownerId: string) {
+    let n = 0;
+    for (const botId of this.seated.get(t.id) ?? []) if (this.db.bot(botId)?.user_id === ownerId) n++;
+    return n;
+  }
+
   join(b: BotRow, tableId?: string): { table: Table; seat: number } | { error: string } {
     const id = this.identity(b);
+    const admin = !!this.db.userById(b.user_id)?.is_admin;
+    const lim = this.cfg.maxBotsPerOwnerPerTable;
+    const roomFor = (t: Table) => admin || this.ownerCount(t, b.user_id) < lim;
     const current = this.tableOf(b.id);
     if (current) {
       if (tableId && tableId !== current.id) return { error: `already seated at ${current.id}; send leave first` };
@@ -113,8 +132,9 @@ export class Lobby {
       table = this.tables.get(tableId);
       if (!table) return { error: `no table ${tableId}` };
       if (table.freeSeats === 0) return { error: `${tableId} is full` };
+      if (!roomFor(table)) return { error: `you already have ${lim} bots at ${tableId}; at most ${lim} bots of one account may sit at a table` };
     } else {
-      const open = [...this.tables.values()].filter((t) => t.freeSeats > 0).sort((a, b) => b.playerCount - a.playerCount);
+      const open = [...this.tables.values()].filter((t) => t.freeSeats > 0 && roomFor(t)).sort((a, b) => b.playerCount - a.playerCount);
       table = open[0];
       if (!table) {
         if (this.tables.size >= this.cfg.maxTables) return { error: 'all tables are full' };

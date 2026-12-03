@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import type { SeatInfo, WatchEvent, ActionKind } from '../../../shared/protocol';
+import type { SeatInfo, WatchEvent, ActionKind, HandSnapshot } from '../../../shared/protocol';
 import { Character, CHAIR_SEAT_Y } from '../characters/character';
+import { ModelCharacter } from '../characters/modelCharacter';
 import { Tweens, easeInOutCubic } from '../util/tween';
 import { cardBackMaterial, cardEdgeMaterial, cardFaceMaterial, dealerButtonMaterials, feltTexture, isRed, rankLabel, suitGlyph } from './textures';
 import { makeChipPile } from './chips';
@@ -36,7 +37,7 @@ interface SeatView {
   btnPos: THREE.Vector3;
   chair: THREE.Group;
   info?: SeatInfo;
-  character?: Character;
+  character?: Character | ModelCharacter;
   label: HTMLDivElement;
   /** seats nearest the camera show their plate below the character so it does not cover the felt */
   front: boolean;
@@ -274,9 +275,9 @@ export class TableView {
     if (!sv) return;
     const prev = sv.info;
     sv.info = { ...info };
-    if (!sv.character || prev?.characterId !== info.characterId || prev?.variant !== info.variant) {
-      if (sv.character) this.scene.remove(sv.character.object);
-      const c = new Character(info.characterId, info.variant, true);
+    if (!sv.character || prev?.characterId !== info.characterId || prev?.variant !== info.variant || prev?.modelUrl !== info.modelUrl) {
+      this.removeCharacter(sv);
+      const c = info.modelUrl ? new ModelCharacter(info.modelUrl, info.characterId, info.variant) : new Character(info.characterId, info.variant, true);
       c.object.position.copy(sv.charPos);
       c.object.rotation.y = Math.atan2(-sv.charPos.x, -sv.charPos.z);
       c.object.traverse((o) => { o.castShadow = true; });
@@ -288,10 +289,16 @@ export class TableView {
     this.refreshSeat(sv);
   }
 
+  private removeCharacter(sv: SeatView) {
+    if (!sv.character) return;
+    this.scene.remove(sv.character.object);
+    if (sv.character instanceof ModelCharacter) sv.character.dispose();
+    sv.character = undefined;
+  }
+
   private clearSeat(seat: number) {
     const sv = this.seats[seat];
-    if (sv.character) this.scene.remove(sv.character.object);
-    sv.character = undefined;
+    this.removeCharacter(sv);
     sv.info = undefined;
     sv.label.classList.add('empty');
     sv.el.bot.textContent = 'Empty seat';
@@ -418,9 +425,16 @@ export class TableView {
   // ------------------------------------------------------------ events
   handle(ev: WatchEvent) {
     switch (ev.type) {
-      case 'table_state':
+      case 'table_state': {
+        // a fresh picture of the table (first connect, reconnect, or switching tables)
+        const present = new Set(ev.seats.map((s) => s.seat));
+        for (const sv of this.seats) if (sv.info && !present.has(sv.seat)) this.clearSeat(sv.seat);
         ev.seats.forEach((s) => this.setSeat(s));
+        this.clearTable();
+        this.handId = 0;
+        if (ev.hand) this.applySnapshot(ev.hand);
         break;
+      }
       case 'seat_update':
         this.setSeat(ev.seat);
         break;
@@ -499,6 +513,55 @@ export class TableView {
         void this.dealTo(m, to, Math.PI + (r === 0 ? 0.07 : -0.07), false, d);
         d += 0.09;
       }
+    }
+  }
+
+  /** joined mid-hand: lay out cards, bets and pot without animation */
+  private applySnapshot(h: HandSnapshot) {
+    this.handId = h.handId;
+    const btn = this.seats[h.button];
+    this.button.visible = true;
+    this.button.position.copy(btn.btnPos);
+    let bets = 0;
+    for (const p of h.players) {
+      const sv = this.seats[p.seat];
+      sv.inHand = true;
+      if (sv.info) sv.info.stack = p.stack;
+      if (h.unranked.includes(p.seat)) {
+        sv.label.classList.add('unranked');
+        sv.el.badges.innerHTML = '<span class="badge unranked" title="Two or more bots of the same owner are in this hand: winnings do not count on the leaderboard">UNRANKED</span>';
+      }
+      if (p.folded) {
+        sv.folded = true;
+        sv.label.classList.add('folded');
+      } else {
+        for (let r = 0; r < 2; r++) {
+          const m = this.makeCard();
+          m.position.copy(sv.cardPos).add(new THREE.Vector3(r === 0 ? -0.16 : 0.16, r * 0.006, 0));
+          m.rotation.set(Math.PI, Math.PI + (r === 0 ? 0.07 : -0.07), 0);
+          this.scene.add(m);
+          sv.cards.push(m);
+        }
+      }
+      bets += p.bet;
+      this.setBetPile(sv, p.bet);
+      this.refreshSeat(sv);
+    }
+    for (const sv of this.seats) if (!sv.inHand && sv.info) sv.label.classList.add('out');
+    h.board.forEach((c, idx) => {
+      const m = this.makeCard(c);
+      m.position.set(-0.72 + idx * 0.36, CARD_Y, -0.12);
+      m.rotation.set(0, Math.PI, 0);
+      this.scene.add(m);
+      this.board.push(m);
+    });
+    this.setPot(h.pot - bets);
+    if (h.turn) {
+      const sv = this.seats[h.turn.seat];
+      sv.turnStart = Date.now();
+      sv.turnDeadline = h.turn.deadline;
+      sv.label.classList.add('turn');
+      this.refreshSeat(sv);
     }
   }
 

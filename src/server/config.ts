@@ -15,6 +15,12 @@ export interface Config {
   maxTables: number;
   /** messages per second a bot socket may send before it is disconnected */
   botRateLimit: number;
+  /** bots one account may have seated at the same table (admins: no limit) */
+  maxBotsPerOwnerPerTable: number;
+  /** accounts with these emails become admins once verified (comma separated in ADMIN_EMAILS) */
+  adminEmails: string[];
+  /** public address of the site, used in verification links */
+  publicUrl: string;
   /** if set, signing up requires this token */
   registrationToken: string;
   table: TableConfig;
@@ -31,6 +37,9 @@ export function loadConfig(over: Partial<Config> = {}): Config {
     docsDir: path.join(root, 'docs'),
     maxTables: num('MAX_TABLES', 20),
     botRateLimit: num('BOT_RATE_LIMIT', 30),
+    maxBotsPerOwnerPerTable: num('MAX_BOTS_PER_OWNER_PER_TABLE', 2),
+    adminEmails: (process.env.ADMIN_EMAILS ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
+    publicUrl: (process.env.PUBLIC_URL ?? `http://localhost:${num('PORT', 8080)}`).replace(/\/$/, ''),
     registrationToken: process.env.REGISTRATION_TOKEN ?? '',
     table: {
       sb: num('SMALL_BLIND', 10),

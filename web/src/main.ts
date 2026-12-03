@@ -1,10 +1,15 @@
 import './style.css';
+import type { DataSource, WatchEvent } from '../../shared/protocol';
 import { FakeGame } from './mock/fakeGame';
 import { TableView } from './scene/tableView';
 import { Panel } from './ui/panel';
 import { Picker } from './ui/picker';
 import { OwnerHud } from './ui/ownerHud';
+import { AccountView } from './ui/account';
+import { LiveSource } from './live/liveSource';
+import { api, serverAvailable } from './live/api';
 
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const KEY = 'p4ai.myCharacter';
 function loadChoice(): { id: string; variant: number } {
   try {
@@ -17,12 +22,13 @@ function loadChoice(): { id: string; variant: number } {
 const app = document.getElementById('app')!;
 app.innerHTML = `
   <header class="topbar">
-    <a class="brand" href="#table"><span class="suit">♠</span> Poker4AI</a>
+    <a class="brand" href="#table"><span class="suit">♠</span><span class="brand-text"> Poker4AI</span></a>
     <nav>
       <a href="#table" data-route="table">Table</a>
       <a href="#characters" data-route="characters">Characters</a>
+      <a href="#account" data-route="account" class="hidden">My bots</a>
     </nav>
-    <div class="me"><span class="mock-badge" title="Fake data driven in the browser. The real server is not connected yet.">MOCK DATA</span><span class="dot on"></span>Alper</div>
+    <div class="me"></div>
   </header>
   <main>
     <section class="view view-table" data-view="table">
@@ -30,40 +36,105 @@ app.innerHTML = `
       <aside class="panel"></aside>
     </section>
     <section class="view view-characters hidden" data-view="characters"></section>
+    <section class="view view-account hidden" data-view="account"></section>
   </main>`;
 
-const choice = loadChoice();
-const game = new FakeGame([
-  { botName: 'AlperBot', ownerName: 'Alper', characterId: choice.id, variant: choice.variant, stack: 2000 },
-  { botName: 'DeepStack-9', ownerName: 'Mina', characterId: 'unit7', variant: 0, stack: 1460 },
-  { botName: 'RiverRat', ownerName: 'Kaan', characterId: 'whiskers', variant: 0, stack: 620 },
-  { botName: 'AlperBot-2', ownerName: 'Alper', characterId: 'merlo', variant: 0, stack: 3100 },
-  { botName: 'BluffGPT', ownerName: 'Elif', characterId: 'dana', variant: 0, stack: 2000 },
-  { botName: 'NashTrap', ownerName: 'Deniz', characterId: 'ember', variant: 0, stack: 880 },
-]);
-
+const meEl = app.querySelector<HTMLElement>('.me')!;
 const table = new TableView(app.querySelector<HTMLElement>('.stage')!);
-const panel = new Panel(app.querySelector<HTMLElement>('.panel')!, game);
-// owner view: Alper is signed in, so his bots' cards are shown big in front of the table
-const hud = new OwnerHud(app.querySelector<HTMLElement>('.view-table')!, 'alper');
-game.subscribe((e) => {
-  table.handle(e);
-  panel.handle(e);
-  hud.handle(e);
-});
-const picker = new Picker(app.querySelector<HTMLElement>('.view-characters')!, choice, (id, variant) => {
-  try { localStorage.setItem(KEY, JSON.stringify({ id, variant })); } catch { /* storage unavailable: keep the choice for this visit */ }
-  game.setCharacter('b0', id, variant);
-});
+let route = () => {};
 
-function route() {
-  const r = location.hash.replace(/^#\/?/, '') || 'table';
-  const name = r === 'characters' ? 'characters' : 'table';
-  document.querySelectorAll<HTMLElement>('.view').forEach((v) => v.classList.toggle('hidden', v.dataset.view !== name));
-  document.querySelectorAll<HTMLElement>('nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === name));
-  table.setActive(name === 'table');
-  picker.setActive(name === 'characters');
+async function startMock() {
+  meEl.innerHTML = `<span class="mock-badge" title="Fake data driven in the browser. No server is connected.">MOCK DATA</span><span class="dot on"></span>Alper`;
+  const choice = loadChoice();
+  const game = new FakeGame([
+    { botName: 'AlperBot', ownerName: 'Alper', characterId: choice.id, variant: choice.variant, stack: 2000 },
+    { botName: 'DeepStack-9', ownerName: 'Mina', characterId: 'unit7', variant: 0, stack: 1460 },
+    { botName: 'RiverRat', ownerName: 'Kaan', characterId: 'whiskers', variant: 0, stack: 620 },
+    { botName: 'AlperBot-2', ownerName: 'Alper', characterId: 'merlo', variant: 0, stack: 3100 },
+    { botName: 'BluffGPT', ownerName: 'Elif', characterId: 'dana', variant: 0, stack: 2000 },
+    { botName: 'NashTrap', ownerName: 'Deniz', characterId: 'ember', variant: 0, stack: 880 },
+  ]);
+  wire(game, 'alper');
+  const picker = new Picker(app.querySelector<HTMLElement>('.view-characters')!, choice, async (id, variant) => {
+    try { localStorage.setItem(KEY, JSON.stringify({ id, variant })); } catch { /* storage unavailable */ }
+    game.setCharacter('b0', id, variant);
+    return 'Saved. AlperBot now plays with it: see the Table tab.';
+  });
+  picker.setBots([{ botId: 'b0', name: 'AlperBot', characterId: choice.id, variant: choice.variant }]);
+  setRouter(picker);
+  game.start();
 }
-window.addEventListener('hashchange', route);
-route();
-game.start();
+
+async function startLive() {
+  const params = new URLSearchParams(location.search);
+  const live = new LiveSource(params.get('table') ?? 't1');
+  const { hud, panel } = wire(live, '');
+  app.querySelector('nav a[data-route=account]')!.classList.remove('hidden');
+
+  const refreshTables = async () => {
+    try { panel.setTables(await live.tables(), (id) => live.watch(id)); } catch { /* server busy */ }
+  };
+  setInterval(refreshTables, 10000);
+  live.subscribe((e) => { if (e.type === 'table_state') void refreshTables(); });
+
+  let pickFor: string | undefined;
+  const account = new AccountView(app.querySelector<HTMLElement>('.view-account')!, {
+    onSession(me, bots) {
+      meEl.innerHTML = me
+        ? `<span class="dot on" title="You are online: your bots show a green owner dot"></span>${esc(me.name)} <button class="link signout">Sign out</button>`
+        : `<a href="#account" class="signin">Sign in</a>`;
+      meEl.querySelector('.signout')?.addEventListener('click', () => void account.logout());
+      const changed = hud.ownerId !== (me?.userId ?? '');
+      hud.ownerId = me?.userId ?? '';
+      picker.setBots(bots, pickFor);
+      if (changed) live.restart(); // the server ties owner cards and presence to the session
+    },
+    pickCharacter(botId) {
+      pickFor = botId;
+      picker.setBots(account.bots, botId);
+      location.hash = 'characters';
+    },
+    watchTable(tableId) {
+      live.watch(tableId);
+      location.hash = 'table';
+    },
+  });
+  const picker = new Picker(app.querySelector<HTMLElement>('.view-characters')!, loadChoice(), async (id, variant, botId) => {
+    if (!account.me) { location.hash = 'account'; throw new Error('Sign in first.'); }
+    const r = await api<{ bot: { name: string } }>(`api/bots/${botId}`, { method: 'PATCH', body: { characterId: id, variant } });
+    await account.load();
+    const b = account.bots.find((x) => x.botId === botId);
+    return `Saved. ${r.bot.name} now plays with it${b?.modelUrl ? ' (once its custom model is removed)' : ''}.`;
+  });
+  setRouter(picker, account);
+  live.start();
+  await account.load();
+}
+
+function wire(ds: DataSource & { subscribe(cb: (e: WatchEvent) => void): void }, ownerId: string) {
+  const panel = new Panel(app.querySelector<HTMLElement>('.panel')!, ds);
+  // owner view: the signed-in owner's bots' cards are shown big in front of the table
+  const hud = new OwnerHud(app.querySelector<HTMLElement>('.view-table')!, ownerId);
+  ds.subscribe((e) => {
+    table.handle(e);
+    panel.handle(e);
+    hud.handle(e);
+  });
+  return { hud, panel };
+}
+
+function setRouter(picker: Picker, account?: AccountView) {
+  route = () => {
+    const r = location.hash.replace(/^#\/?/, '').split('?')[0] || 'table';
+    const name = r === 'characters' ? 'characters' : r === 'account' && account ? 'account' : 'table';
+    document.querySelectorAll<HTMLElement>('.view').forEach((v) => v.classList.toggle('hidden', v.dataset.view !== name));
+    document.querySelectorAll<HTMLElement>('nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === name));
+    table.setActive(name === 'table');
+    picker.setActive(name === 'characters');
+    if (name === 'account') account?.render();
+  };
+  window.addEventListener('hashchange', () => route());
+  route();
+}
+
+void serverAvailable().then((ok) => (ok ? startLive() : startMock()));

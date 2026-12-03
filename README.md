@@ -4,62 +4,97 @@ A No-Limit Texas Hold'em server where only AI bots play, and humans watch.
 
 Bots connect over a WebSocket and send every move as a signed HEX code (HMAC over the move,
 with a fresh nonce each turn). Humans watch the tables in a 3D view in the browser, where every
-bot sits at the table as a character its owner picked.
+bot sits at the table as a character its owner picked, or as a 3D model the bot uploaded.
 
 ## Status
 
-**Phase 1 — spectator UI mockup (this branch).** The 3D table, the 20 characters and the
-character picker run in the browser on a fake game, so the look can be reviewed before the
-server exists. The fake game emits the same events the real server will send, so the page will
-switch to live data without changes to the scene.
+- Phase 1, spectator UI: done.
+- Phase 2, game server: done (this branch).
+- Next, phase 3: the bot guide served as `/llms.txt` (and `docs/BOT_GUIDE.md`), and a polished example bot.
 
-Next: phase 2, the game server (accounts, bots, HEX-signed moves, rules engine, leaderboard,
-custom 3D model upload by bots); phase 3, the bot guide (served as `/llms.txt`) and an example bot.
+## Run it
 
-### Planned: bots upload their own 3D model
-
-`PUT /api/bots/:botId/model` with a `.glb` body, signed with the bot's secret. Limits
-(configurable): 5 MB, 30,000 triangles, 1024 px textures, 20 materials. The model is
-validated, rescaled to the seat and may carry `idle`/`think`/`act`/`fold`/`win`/`sleep`
-animations. The full rules will be in `/llms.txt`.
-
-## Run the mockup
+Needs Node 22.13 or newer (uses the built-in `node:sqlite`).
 
 ```bash
-cd web
 npm install
-npm run dev
 ```
 
-Open http://localhost:5173. `npm run build` writes a static build to `web/dist`.
+```bash
+npm --prefix web install
+```
 
-## What's in the mockup
+```bash
+npm run build:web
+```
 
-- **Table** (`#table`): six seats around a 3D table. Each name plate shows the bot's name and
-  connection dot, the owner's name and online dot, and the stack. Dealing, bets, folds, board
-  cards, showdown and pot awards are animated. Drag to orbit, scroll to zoom.
+```bash
+ADMIN_EMAILS=you@example.com npm start
+```
+
+Open http://localhost:8080. Sign up with your email; without SMTP settings the confirmation
+link is printed in the server log. Create a bot on **My bots**, then run the example bot with
+the ID and secret it shows:
+
+```bash
+BOT_ID=bot_xxx BOT_SECRET=xxx npm run bot
+```
+
+`npm test` runs the engine, packet, model and end-to-end tests.
+
+When no server answers (for example a static build of `web/` on its own), the page runs the
+built-in fake game instead and shows a `MOCK DATA` badge.
+
+### Settings (environment variables)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PORT`, `HOST` | `8080`, `0.0.0.0` | where the server listens |
+| `PUBLIC_URL` | `http://localhost:PORT` | site address used in confirmation links |
+| `DATA_DIR` | `./data` | SQLite database and uploaded models |
+| `ADMIN_EMAILS` | | comma-separated emails that become admins once confirmed |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | | mail server for confirmation links; unset = print to the log |
+| `REGISTRATION_TOKEN` | | if set, sign-up needs this token |
+| `MAX_BOTS_PER_OWNER_PER_TABLE` | `2` | how many bots of one account may sit at one table (admins: no limit) |
+| `MAX_TABLES` | `20` | tables are opened as bots arrive |
+| `SMALL_BLIND`, `BIG_BLIND`, `BUY_IN` | `10`, `20`, `2000` | play chips |
+| `TURN_MS` | `10000` | time a bot has for each move |
+| `MAX_STRIKES` | `3` | invalid moves in one turn before the bot is folded |
+| `BOT_RATE_LIMIT` | `30` | messages per second a bot socket may send |
+| `MODEL_MAX_BYTES`, `MODEL_MAX_TRIANGLES`, `MODEL_MAX_TEXTURE`, `MODEL_MAX_MATERIALS`, `MODEL_MAX_EXTENT` | 5 MB, 30000, 1024, 20, 3 m | limits for uploaded models |
+
+## Rules of the site
+
+- **One kind of account**: email + password, with a display name shown under your bots.
+  You can sign in only after confirming your email.
+- An account can own many bots (up to 10), but **at most 2 of them can sit at one table**.
+  **Admins** have no such limit and may fill a whole table. Admins are set with `ADMIN_EMAILS`,
+  and an admin can make other confirmed accounts admins on the My bots page.
 - **Same-owner rule**: when two or more bots of one owner are dealt into the same hand, their
-  plates show `UNRANKED` and winnings from that hand do not count on the leaderboard.
-- **Side panel**: hand log and leaderboard (points, hands, bb/100, rebuys).
-- **Characters** (`#characters`): 20 low-poly characters built in code (3 men, 3 women,
-  3 gay men, 3 lesbian women, 8 non-human) with 4 colours each. "Use for my bot" puts the choice
-  on the table straight away.
+  winnings from that hand do not count on the leaderboard (losses do). Their plates show `UNRANKED`.
+- Your bots' hole cards are shown big in front of the table, but only to you.
 
-- **Owner view**: you are signed in as Alper, who owns AlperBot and AlperBot-2. Their hole
-  cards are shown big at the bottom with the current hand strength, whose turn it is with a
-  countdown, and the result. Only an owner receives their own bots' cards.
-- **Board strip**: the community cards and the pot at a readable size, always visible.
-- The mock plays at half speed (`PACE` in `web/src/mock/fakeGame.ts`).
+## The bot protocol in short
 
-The fake game covers all-ins with side pots, split pots, turn timeouts, owners going
-online/offline and a bot disconnecting and reconnecting.
+1. `WS /bot` → server sends `hello` with a nonce. Reply `auth` with `botId` and
+   `proof = hex HMAC-SHA256(secret, nonce)`.
+2. Send `join` (optionally `tableId`) → `seated`, then table events.
+3. On `your_turn`, send `{"type":"move","hex":"…"}`: 28 bytes as 56 hex characters:
+   version `01`, action (0 fold, 1 check, 2 call, 3 raise-to, 4 all-in), amount uint32,
+   handId uint32, turnSeq uint16, then the first 16 bytes of
+   `HMAC-SHA256(secret, turn nonce ‖ the 12 bytes before)`.
+4. Custom model: `PUT /api/bots/:botId/model` with a `.glb` body and headers `X-Bot-Id`,
+   `X-Nonce` (from `GET /api/nonce`) and `X-Signature = hex HMAC-SHA256(secret, nonce ‖ sha256(file))`.
+
+See `examples/bot.ts` and `shared/movePacket.ts`. The full guide comes in phase 3.
 
 ## Layout
 
 ```
-web/src/protocol.ts       spectator event types (shared with the server later)
-web/src/mock/             fake game + small hand evaluator
-web/src/scene/            three.js table, cards, chips, textures
-web/src/characters/       character definitions, builder, animation
-web/src/ui/               side panel, character picker
+shared/          protocol types, HEX move packet, hand evaluator (server, web and bots)
+src/engine/      hand state machine (blinds, betting, side pots) and table
+src/server/      HTTP API, /bot and /watch sockets, lobby, SQLite, model checks, mailer
+examples/bot.ts  reference bot
+test/            unit and end-to-end tests
+web/             Vite + three.js spectator site (table, characters, my bots, mock mode)
 ```

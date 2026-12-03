@@ -7,6 +7,7 @@ import type { AddressInfo } from 'node:net';
 import WebSocket from 'ws';
 import { createApp, type App } from '../src/server/app';
 import { loadConfig } from '../src/server/config';
+import { createMailer } from '../src/server/mailer';
 import { authProof, encodeMove, uploadSignature } from '../shared/movePacket';
 import { runBot } from '../examples/bot';
 import type { BotServerMsg, WatchEvent } from '../shared/protocol';
@@ -35,9 +36,10 @@ const until = async (f: () => boolean, ms = 20000) => {
 
 beforeAll(async () => {
   dir = mkdtempSync(path.join(tmpdir(), 'p4ai-'));
-  const cfg = loadConfig({ dataDir: dir, webDist: path.join(dir, 'nope'), botRateLimit: 10000 });
+  const cfg = loadConfig({ dataDir: dir, webDist: path.join(dir, 'nope'), botRateLimit: 10000, adminEmails: ['ceren@example.test'] });
   cfg.table = { ...cfg.table, turnMs: 600, actionDelayMs: 1, streetDelayMs: 1, handEndDelayMs: 1, betweenHandsMs: 1 };
-  app = createApp(cfg);
+  app = createApp(cfg, undefined, createMailer({}, true));
+  cfg.publicUrl = '';
   await new Promise<void>((r) => app.server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
 });
@@ -54,13 +56,33 @@ describe('server end to end', () => {
   it('signs up owners and creates bots', async () => {
     expect((await api('/api/health')).json.ok).toBe(true);
     for (const name of ['Alper', 'Bora', 'Ceren']) {
-      const r = await api('/api/signup', { body: { name, password: 'correct horse' } });
+      const email = `${name.toLowerCase()}@example.test`;
+      const r = await api('/api/signup', { body: { email, name, password: 'correct horse' } });
       expect(r.status).toBe(201);
-      expect(r.headers.get('set-cookie')).toContain('HttpOnly');
-      users[name] = r.json.token;
+      expect(r.json.token).toBeUndefined();
+      // not verified yet: no login
+      expect((await api('/api/login', { body: { email, password: 'correct horse' } })).json.error).toBe('not_verified');
+      const mail = app.mailer.outbox.findLast((m) => m.to === email)!;
+      const link = mail.text.match(/\/api\/verify\?token=[0-9a-f]+/)![0];
+      const v = await fetch(base + link, { redirect: 'manual' });
+      expect(v.status).toBe(302);
+      expect(v.headers.get('location')).toBe('/#account?verify=ok');
+      expect(v.headers.get('set-cookie')).toContain('HttpOnly');
+      // the link is single use
+      expect((await fetch(base + link, { redirect: 'manual' })).headers.get('location')).toContain('expired');
+      const login = await api('/api/login', { body: { email: email.toUpperCase(), password: 'correct horse' } });
+      expect(login.status).toBe(200);
+      users[name] = login.json.token;
     }
-    expect((await api('/api/signup', { body: { name: 'alper', password: 'correct horse' } })).status).toBe(409);
-    expect((await api('/api/login', { body: { name: 'Alper', password: 'wrong pass' } })).status).toBe(401);
+    expect((await api('/api/me', { token: users.Ceren })).json.user.admin).toBe(true);
+    expect((await api('/api/me', { token: users.Alper })).json.user.admin).toBe(false);
+    expect((await api('/api/signup', { body: { email: 'ALPER@example.test', name: 'Other', password: 'correct horse' } })).status).toBe(409);
+    expect((await api('/api/signup', { body: { email: 'x@example.test', name: 'alper', password: 'correct horse' } })).status).toBe(409);
+    expect((await api('/api/signup', { body: { email: 'not-an-email', name: 'Somebody', password: 'correct horse' } })).status).toBe(400);
+    expect((await api('/api/login', { body: { email: 'alper@example.test', password: 'wrong pass' } })).status).toBe(401);
+    expect((await api('/api/admin/users', { token: users.Alper })).status).toBe(403);
+    const list = (await api('/api/admin/users', { token: users.Ceren })).json.users;
+    expect(list.map((u: any) => u.email)).toEqual(['alper@example.test', 'bora@example.test', 'ceren@example.test']);
     expect((await api('/api/bots', { body: { name: 'NoAuth' } })).status).toBe(401);
     expect((await api('/api/bots', { token: users.Alper, body: { name: 'Bad', characterId: 'nobody' } })).status).toBe(400);
 
@@ -164,6 +186,47 @@ describe('server end to end', () => {
     expect((await api('/api/tables')).json.tables[0].players).toBeGreaterThanOrEqual(4);
     watch.close();
   }, 90000);
+
+  it('at most 2 bots of one account per table, admins excepted', async () => {
+    const wsUrl = base.replace('http', 'ws') + '/bot';
+    const connect = async (owner: string, name: string, tableId?: string) => {
+      const r = await api('/api/bots', { token: users[owner], body: { name } });
+      const msgs: BotServerMsg[] = [];
+      const b = runBot({ url: wsUrl, ...{ botId: r.json.bot.botId, secret: r.json.secret }, tableId, log: () => {}, onMessage: (m) => msgs.push(m) });
+      bots.push(b);
+      await until(() => msgs.some((m) => m.type === 'seated' || m.type === 'error'));
+      return msgs;
+    };
+    // Alper already has 2 bots at t1
+    const asked = await connect('Alper', 'AlperBot-3', 't1');
+    expect(asked.find((m) => m.type === 'error')).toMatchObject({ code: 'join_failed', message: expect.stringContaining('at most 2') });
+    const auto = await connect('Alper', 'AlperBot-4');
+    expect(auto.find((m) => m.type === 'seated')).toMatchObject({ tableId: 't2' });
+    // Ceren is an admin (ADMIN_EMAILS): a third bot at t1 is fine
+    const admin = await connect('Ceren', 'CerenBot-2', 't1');
+    expect(admin.find((m) => m.type === 'seated')).toMatchObject({ tableId: 't1' });
+    // an admin can make Bora an admin
+    const bora = (await api('/api/admin/users', { token: users.Ceren })).json.users.find((u: any) => u.name === 'Bora');
+    expect((await api(`/api/admin/users/${bora.userId}`, { method: 'PATCH', token: users.Ceren, body: { admin: true } })).status).toBe(200);
+    expect((await api('/api/me', { token: users.Bora })).json.user.admin).toBe(true);
+    expect((await api(`/api/admin/users/${bora.userId}`, { method: 'PATCH', token: users.Bora, body: { admin: false } })).status).toBe(400);
+  });
+
+  it('rotating a secret disconnects the bot', async () => {
+    const msgs: BotServerMsg[] = [];
+    const ws = new WebSocket(base.replace('http', 'ws') + '/bot');
+    ws.on('message', (raw) => {
+      const m = JSON.parse(raw.toString());
+      msgs.push(m);
+      if (m.type === 'hello') ws.send(JSON.stringify({ type: 'auth', botId: created.CerenBot.botId, proof: authProof(created.CerenBot.secret, m.nonce) }));
+    });
+    await until(() => msgs.some((m) => m.type === 'welcome'));
+    const closed = new Promise((r) => ws.on('close', r));
+    const r = await api(`/api/bots/${created.CerenBot.botId}/secret`, { method: 'POST', token: users.Ceren });
+    expect(r.json.secret).not.toBe(created.CerenBot.secret);
+    await closed;
+    expect(msgs.some((m) => m.type === 'error' && m.code === 'secret_rotated')).toBe(true);
+  });
 
   it('uploads a model signed by the bot, and serves it', async () => {
     const glb = makeGlb({ triangles: 12 });

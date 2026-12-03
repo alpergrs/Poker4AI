@@ -24,7 +24,7 @@ export interface HandSnapshot {
   button: number;
   board: Card[];
   pot: number;
-  players: { seat: number; stack: number; bet: number; folded: boolean; allIn: boolean }[];
+  players: { seat: number; stack: number; startStack: number; bet: number; folded: boolean; allIn: boolean }[];
   unranked: number[];
   turn?: { seat: number; deadline: number };
 }

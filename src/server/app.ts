@@ -10,6 +10,7 @@ import type { Config } from './config';
 import { Db, type BotRow, type UserRow } from './db';
 import { Lobby, type WatchConn } from './lobby';
 import { checkGlb } from './models';
+import { createMailer, type Mailer } from './mailer';
 
 export const VERSION = '0.2.0';
 
@@ -74,10 +75,14 @@ export interface App {
   server: http.Server;
   db: Db;
   lobby: Lobby;
+  mailer: Mailer;
   close(): Promise<void>;
 }
 
-export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai.db')): App {
+const EMAIL_RE = /^[^\s@<>()",;:]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,}$/;
+const VERIFY_TTL = 48 * 3600_000;
+
+export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai.db'), mailer: Mailer = createMailer()): App {
   const db = new Db(dbFile);
   const lobby = new Lobby(cfg, db);
   const modelDir = path.join(cfg.dataDir, 'models');
@@ -95,6 +100,20 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
     if (!u) throw new HttpError(401, 'sign in first (session cookie or Authorization: Bearer <token>)', 'unauthorized');
     return u;
   };
+  const needAdmin = (req: http.IncomingMessage) => {
+    const u = needUser(req);
+    if (!u.is_admin) throw new HttpError(403, 'admins only', 'forbidden');
+    return u;
+  };
+  const sendVerification = async (u: UserRow) => {
+    const token = randomBytes(24).toString('hex');
+    db.updateUser(u.id, { verify_token: token, verify_expires: Date.now() + VERIFY_TTL });
+    await mailer.send({
+      to: u.email,
+      subject: 'Confirm your Poker4AI account',
+      text: `Hi ${u.name},\n\nconfirm your email to start using Poker4AI:\n${cfg.publicUrl}/api/verify?token=${token}\n\nThe link works for 48 hours. If you did not sign up, ignore this mail.`,
+    });
+  };
   const ownBot = (req: http.IncomingMessage, botId: string) => {
     const u = needUser(req);
     const b = db.bot(botId);
@@ -106,11 +125,12 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
     modelUrl: b.model_hash ? `/models/${b.model_hash}.glb` : null, rebuys: b.rebuys, created: b.created,
     tableId: lobby.tableOf(b.id)?.id ?? null,
   });
+  const publicUser = (u: UserRow) => ({ userId: u.id, name: u.name, email: u.email, admin: !!u.is_admin });
   const session = (res: http.ServerResponse, u: UserRow) => {
     const token = randomBytes(32).toString('hex');
     db.createSession(token, u.id);
     res.setHeader('Set-Cookie', `p4ai_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${30 * 86400}`);
-    return { user: { userId: u.id, name: u.name }, token };
+    return { user: publicUser(u), token };
   };
   const characterOf = (body: Record<string, unknown>, cur?: BotRow) => {
     const characterId = body.characterId === undefined ? cur?.character_id ?? 'unit7' : String(body.characterId);
@@ -133,22 +153,53 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
       if (recent.length >= 20) throw new HttpError(429, 'too many sign-ups from this address, try later', 'rate_limited');
       const body = await readJson(req);
       if (cfg.registrationToken && body.registrationToken !== cfg.registrationToken) throw new HttpError(403, 'a valid registrationToken is required', 'registration_closed');
+      const email = String(body.email ?? '').trim().toLowerCase();
       const name = String(body.name ?? '').trim();
       const password = String(body.password ?? '');
+      if (!EMAIL_RE.test(email) || email.length > 254) throw new HttpError(400, 'enter a valid email address', 'bad_email');
       if (!NAME_RE.test(name)) throw new HttpError(400, 'name: 3-24 letters, digits, space, _ . -', 'bad_name');
       if (password.length < 8) throw new HttpError(400, 'password must be at least 8 characters', 'bad_password');
+      if (db.userByEmail(email)) throw new HttpError(409, 'an account with this email exists: sign in, or ask for a new verification mail', 'email_taken');
       if (db.userByName(name)) throw new HttpError(409, 'that name is taken', 'name_taken');
-      const u: UserRow = { id: id('u_'), name, pass_hash: hashPassword(password), created: Date.now() };
+      const u: UserRow = {
+        id: id('u_'), email, name, pass_hash: hashPassword(password), created: Date.now(),
+        verified: 0, is_admin: 0, verify_token: null, verify_expires: null,
+      };
       db.createUser(u);
       signups.set(ip, [...recent, Date.now()]);
+      await sendVerification(u);
       res.statusCode = 201;
-      return session(res, u);
+      return { ok: true, message: `We sent a confirmation link to ${email}. Open it to finish signing up.` };
+    }
+    if (p === '/api/verify' && m === 'GET') {
+      const u = db.userByVerifyToken(String(url.searchParams.get('token') ?? ''));
+      if (!u || (u.verify_expires ?? 0) < Date.now()) {
+        res.statusCode = 302;
+        res.setHeader('Location', '/#account?verify=expired');
+        return {};
+      }
+      const admin = cfg.adminEmails.includes(u.email.toLowerCase()) ? 1 : u.is_admin;
+      db.updateUser(u.id, { verified: 1, is_admin: admin, verify_token: null, verify_expires: null });
+      session(res, db.userById(u.id)!);
+      res.statusCode = 302;
+      res.setHeader('Location', '/#account?verify=ok');
+      return {};
+    }
+    if (p === '/api/resend-verification' && m === 'POST') {
+      const body = await readJson(req);
+      const u = db.userByEmail(String(body.email ?? '').trim().toLowerCase());
+      // same answer whether or not the address exists
+      if (u && !u.verified && (u.verify_expires ?? 0) - VERIFY_TTL < Date.now() - 60_000) await sendVerification(u);
+      return { ok: true, message: 'If that account is waiting for confirmation, a new link is on its way.' };
     }
     if (p === '/api/login' && m === 'POST') {
       const body = await readJson(req);
-      const u = db.userByName(String(body.name ?? ''));
-      if (!u || !checkPassword(String(body.password ?? ''), u.pass_hash)) throw new HttpError(401, 'wrong name or password', 'bad_login');
-      return session(res, u);
+      const u = db.userByEmail(String(body.email ?? '').trim().toLowerCase());
+      if (!u || !checkPassword(String(body.password ?? ''), u.pass_hash)) throw new HttpError(401, 'wrong email or password', 'bad_login');
+      if (!u.verified) throw new HttpError(403, 'confirm your email first: open the link we sent you', 'not_verified');
+      // promote listed admins on login too, so ADMIN_EMAILS can be changed later
+      if (!u.is_admin && cfg.adminEmails.includes(u.email.toLowerCase())) db.updateUser(u.id, { is_admin: 1 });
+      return session(res, db.userById(u.id)!);
     }
     if (p === '/api/logout' && m === 'POST') {
       const t = cookie(req, 'p4ai_session') ?? req.headers.authorization?.slice(7);
@@ -158,7 +209,7 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
     }
     if (p === '/api/me') {
       const u = needUser(req);
-      return { user: { userId: u.id, name: u.name }, bots: db.botsOf(u.id).map(publicBot) };
+      return { user: publicUser(u), bots: db.botsOf(u.id).map(publicBot), limits: { botsPerTable: u.is_admin ? null : cfg.maxBotsPerOwnerPerTable } };
     }
 
     if (p === '/api/bots' && m === 'GET') return { bots: db.botsOf(needUser(req).id).map(publicBot) };
@@ -202,7 +253,8 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
       const secret = randomBytes(32).toString('hex');
       db.updateBot(b.id, { secret });
       lobby.refreshBot(db.bot(b.id)!);
-      return { secret, note: 'the old secret stops working now' };
+      lobby.kickBot(b.id, 'secret_rotated', 'the owner made a new secret: sign in again with it');
+      return { secret, note: 'the old secret stops working now; a connected bot was disconnected' };
     }
     if (seg[1] === 'bots' && seg[3] === 'hands' && m === 'GET') {
       const limit = Math.min(100, Number(url.searchParams.get('limit') ?? 20) || 20);
@@ -249,7 +301,33 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
       return { ok: true };
     }
 
-    if (p === '/api/limits') return { model: cfg.model, table: { ...cfg.table } };
+    // ---- admin
+    if (p === '/api/admin/users' && m === 'GET') {
+      needAdmin(req);
+      return { users: db.users().map((u) => ({ userId: u.id, email: u.email, name: u.name, verified: !!u.verified, admin: !!u.is_admin, bots: u.bots, created: u.created })) };
+    }
+    if (seg[1] === 'admin' && seg[2] === 'users' && seg[3] && m === 'PATCH') {
+      const me = needAdmin(req);
+      const u = db.userById(seg[3]);
+      if (!u) throw new HttpError(404, 'no such user', 'not_found');
+      const body = await readJson(req);
+      if (typeof body.admin !== 'boolean') throw new HttpError(400, 'send {"admin": true|false}', 'bad_request');
+      if (u.id === me.id && !body.admin) throw new HttpError(400, 'you cannot remove your own admin rights', 'bad_request');
+      if (!body.admin && cfg.adminEmails.includes(u.email.toLowerCase())) throw new HttpError(400, 'this admin is set in ADMIN_EMAILS on the server', 'bad_request');
+      if (body.admin && !u.verified) throw new HttpError(400, 'the user has not confirmed their email yet', 'bad_request');
+      db.updateUser(u.id, { is_admin: body.admin ? 1 : 0 });
+      return { ok: true };
+    }
+    if (seg[1] === 'admin' && seg[2] === 'bots' && seg[3] && seg[4] === 'model' && m === 'DELETE') {
+      needAdmin(req);
+      const b = db.bot(seg[3]);
+      if (!b) throw new HttpError(404, 'no such bot', 'not_found');
+      db.updateBot(b.id, { model_hash: null });
+      lobby.refreshBot(db.bot(b.id)!);
+      return { ok: true };
+    }
+
+    if (p === '/api/limits') return { model: cfg.model, table: { ...cfg.table }, botsPerOwnerPerTable: cfg.maxBotsPerOwnerPerTable };
     if (p === '/api/tables') return { tables: lobby.summaries() };
     if (p === '/api/leaderboard') return { leaderboard: lobby.leaderboard() };
     if (seg[1] === 'hands' && seg[2]) {
@@ -339,7 +417,7 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
     alive.set(ws, true);
     ws.on('pong', () => alive.set(ws, true));
     const send = (m: BotServerMsg) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(m)); };
-    const conn = { send: (m: object) => send(m as BotServerMsg) };
+    const conn = { send: (m: object) => send(m as BotServerMsg), close: () => ws.close() };
     const nonce = randomBytes(16).toString('hex');
     let bot: BotRow | undefined;
     let msgs = 0;
@@ -419,7 +497,7 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
   }
 
   return {
-    server, db, lobby,
+    server, db, lobby, mailer,
     close: () => new Promise<void>((resolve) => {
       clearInterval(heartbeat);
       lobby.closeAll();

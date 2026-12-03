@@ -1,4 +1,4 @@
-import type { DataSource, WatchEvent } from '../../../shared/protocol';
+import type { DataSource, TableSummary, WatchEvent } from '../../../shared/protocol';
 import { cardHtml, fmt } from '../scene/tableView';
 import { charById } from '../characters/defs';
 
@@ -6,7 +6,10 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 
 export class Panel {
   private names = new Map<number, string>();
-  private owners = new Map<number, string>();
+  private owners = new Map<number, { id: string; name: string }>();
+  private bots = new Map<string, number>();
+  private tableId = '';
+  private select?: HTMLSelectElement;
   private log: HTMLElement;
   private board: HTMLElement;
   private lb: HTMLElement;
@@ -47,6 +50,19 @@ export class Panel {
     while (this.log.children.length > 150) this.log.lastChild!.remove();
   }
 
+  /** live mode: a table picker in the header */
+  setTables(tables: TableSummary[], onPick: (tableId: string) => void) {
+    if (!this.select) {
+      this.select = document.createElement('select');
+      this.select.className = 'table-select';
+      this.select.addEventListener('change', () => onPick(this.select!.value));
+      this.hdr.prepend(this.select);
+    }
+    this.select.innerHTML = tables.map((t) => `<option value="${esc(t.tableId)}">${esc(t.name)} · ${t.players}/${t.seats} bots</option>`).join('');
+    this.select.value = this.tableId;
+    this.select.classList.toggle('hidden', tables.length < 2);
+  }
+
   private setHeader(hand?: number) {
     this.hdr.querySelector('.ph-title')!.textContent = this.tableName;
     this.hdr.querySelector('.ph-sub')!.textContent = `No-Limit Hold'em · Blinds ${this.sb}/${this.bb}` + (hand ? ` · Hand #${hand}` : '');
@@ -55,21 +71,39 @@ export class Panel {
   handle(ev: WatchEvent) {
     switch (ev.type) {
       case 'table_state':
+        if (this.tableId && this.tableId !== ev.tableId) this.log.innerHTML = '';
+        this.tableId = ev.tableId;
+        if (this.select) this.select.value = ev.tableId;
         this.sb = ev.sb; this.bb = ev.bb; this.tableName = ev.name;
-        ev.seats.forEach((s) => { this.names.set(s.seat, s.botName); this.owners.set(s.seat, s.ownerName); });
-        this.setHeader();
+        this.names.clear(); this.owners.clear(); this.bots.clear();
+        ev.seats.forEach((s) => { this.names.set(s.seat, s.botName); this.owners.set(s.seat, { id: s.ownerId, name: s.ownerName }); this.bots.set(s.botId, s.seat); });
+        this.setHeader(ev.hand?.handId);
+        this.board.innerHTML = ev.hand ? ev.hand.board.map(cardHtml).join(' ') : '';
         break;
-      case 'seat_update':
+      case 'seat_leave':
+        this.add(`${this.name(ev.seat)} left the table`, 'sys');
+        this.names.delete(ev.seat);
+        break;
+      case 'seat_update': {
+        const known = this.names.get(ev.seat.seat) === ev.seat.botName;
         this.names.set(ev.seat.seat, ev.seat.botName);
-        this.add(`${this.name(ev.seat.seat)} is now playing as <b>${esc(charById(ev.seat.characterId).name)}</b>`, 'sys');
+        this.owners.set(ev.seat.seat, { id: ev.seat.ownerId, name: ev.seat.ownerName });
+        this.bots.set(ev.seat.botId, ev.seat.seat);
+        if (!known) {
+          this.add(`${this.name(ev.seat.seat)} (${esc(ev.seat.ownerName)}) sits down as <b>${esc(charById(ev.seat.characterId).name)}</b>`, 'sys');
+          break;
+        }
+        this.add(`${this.name(ev.seat.seat)} is now playing as <b>${esc(ev.seat.modelUrl ? 'a custom model' : charById(ev.seat.characterId).name)}</b>`, 'sys');
         break;
+      }
       case 'presence': {
-        const seat = [...this.owners.entries()].find(([, o]) => o.toLowerCase() === ev.ownerId)?.[1];
-        if (seat) this.add(`Owner <b>${esc(seat)}</b> is ${ev.online ? 'online' : 'offline'}`, 'sys');
+        const o = [...this.owners.values()].find((x) => x.id === ev.ownerId);
+        if (o) this.add(`Owner <b>${esc(o.name)}</b> is ${ev.online ? 'online' : 'offline'}`, 'sys');
         break;
       }
       case 'bot_status': {
-        const seat = Number(ev.botId.replace(/\D/g, ''));
+        const seat = this.bots.get(ev.botId);
+        if (seat === undefined) break;
         this.add(`${this.name(seat)} ${ev.connected ? 'reconnected' : 'disconnected, sitting out'}`, ev.connected ? 'sys' : 'bad');
         break;
       }

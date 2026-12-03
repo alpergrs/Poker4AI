@@ -35,7 +35,7 @@ export class OwnerHud {
   private streetPot = 0;
   private bets = new Map<number, number>();
 
-  constructor(container: HTMLElement, private ownerId: string) {
+  constructor(container: HTMLElement, public ownerId: string) {
     this.root.className = 'owner-hud';
     this.boardEl.className = 'board-strip';
     this.root.appendChild(this.boardEl);
@@ -58,9 +58,29 @@ export class OwnerHud {
 
   handle(ev: WatchEvent) {
     switch (ev.type) {
-      case 'table_state':
+      case 'table_state': {
+        this.names.clear();
         ev.seats.forEach((s) => this.names.set(s.seat, { name: s.botName, ownerId: s.ownerId }));
+        this.mine.clear();
+        this.bets.clear();
+        const h = ev.hand;
+        this.board = h ? [...h.board] : [];
+        this.shownBoard = 0;
+        if (h) {
+          for (const p of h.players) {
+            this.bets.set(p.seat, p.bet);
+            const n = this.names.get(p.seat);
+            if (n?.ownerId !== this.ownerId) continue;
+            this.mine.set(p.seat, {
+              seat: p.seat, botName: n.name, startStack: p.startStack, folded: p.folded, status: p.folded ? 'Folded' : 'Waiting',
+              statusCls: '', deadline: h.turn?.seat === p.seat ? h.turn.deadline : 0, turnStart: Date.now(), unranked: h.unranked.includes(p.seat),
+            });
+          }
+          this.streetPot = h.pot - h.players.reduce((a, p) => a + p.bet, 0);
+        } else this.streetPot = 0;
+        this.render(true);
         break;
+      }
       case 'seat_update':
         this.names.set(ev.seat.seat, { name: ev.seat.botName, ownerId: ev.seat.ownerId });
         break;

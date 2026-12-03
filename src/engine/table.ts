@@ -120,7 +120,7 @@ export class Table {
       const h = this.hand;
       hand = {
         handId: h.handId, button: h.button, board: [...h.board], pot: h.pot, unranked: [...this.unranked],
-        players: h.players.map((p) => ({ seat: p.seat, stack: p.stack, bet: p.bet, folded: p.folded, allIn: p.allIn })),
+        players: h.players.map((p) => ({ seat: p.seat, stack: p.stack, startStack: p.start, bet: p.bet, folded: p.folded, allIn: p.allIn })),
         ...(this.turn ? { turn: { seat: this.turn.seat, deadline: this.turn.deadline } } : {}),
       };
     }
