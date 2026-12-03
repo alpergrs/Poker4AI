@@ -56,8 +56,9 @@ built-in fake game instead and shows a `MOCK DATA` badge.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PORT`, `HOST` | `8080`, `0.0.0.0` | where the server listens |
+| `PORT`, `HOST` | `8080`, `0.0.0.0` | where the server listens; `127.0.0.1` when only a tunnel should reach it |
 | `PUBLIC_URL` | `http://localhost:PORT` | site address used in confirmation links |
+| `TRUST_PROXY` | off | set to `1` behind Cloudflare: visitor IPs come from `CF-Connecting-IP` |
 | `DATA_DIR` | `./data` | SQLite database and uploaded models |
 | `ADMIN_EMAILS` | | comma-separated emails that become admins once confirmed |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | | mail server for confirmation links; unset = print to the log |

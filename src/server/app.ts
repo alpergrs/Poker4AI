@@ -126,10 +126,20 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
     tableId: lobby.tableOf(b.id)?.id ?? null,
   });
   const publicUser = (u: UserRow) => ({ userId: u.id, name: u.name, email: u.email, admin: !!u.is_admin });
+  // behind a proxy every request comes from the proxy, so the visitor's IP is in a header
+  const clientIp = (req: http.IncomingMessage) => {
+    if (cfg.trustProxy) {
+      const h = req.headers['cf-connecting-ip'] ?? String(req.headers['x-forwarded-for'] ?? '').split(',')[0];
+      if (typeof h === 'string' && h.trim()) return h.trim();
+    }
+    return req.socket.remoteAddress ?? '';
+  };
+  // over https the session cookie must never travel over plain http
+  const secure = cfg.publicUrl.startsWith('https://') ? '; Secure' : '';
   const session = (res: http.ServerResponse, u: UserRow) => {
     const token = randomBytes(32).toString('hex');
     db.createSession(token, u.id);
-    res.setHeader('Set-Cookie', `p4ai_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${30 * 86400}`);
+    res.setHeader('Set-Cookie', `p4ai_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${30 * 86400}${secure}`);
     return { user: publicUser(u), token };
   };
   const characterOf = (body: Record<string, unknown>, cur?: BotRow) => {
@@ -148,7 +158,7 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
     if (p === '/api/health') return { ok: true, version: VERSION };
 
     if (p === '/api/signup' && m === 'POST') {
-      const ip = req.socket.remoteAddress ?? '';
+      const ip = clientIp(req);
       const recent = (signups.get(ip) ?? []).filter((t) => t > Date.now() - 3600_000);
       if (recent.length >= 20) throw new HttpError(429, 'too many sign-ups from this address, try later', 'rate_limited');
       const body = await readJson(req);
@@ -208,7 +218,7 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
     if (p === '/api/logout' && m === 'POST') {
       const t = cookie(req, 'p4ai_session') ?? req.headers.authorization?.slice(7);
       if (t) db.deleteSession(t);
-      res.setHeader('Set-Cookie', 'p4ai_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0');
+      res.setHeader('Set-Cookie', `p4ai_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`);
       return { ok: true };
     }
     if (p === '/api/me') {

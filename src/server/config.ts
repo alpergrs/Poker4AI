@@ -21,6 +21,8 @@ export interface Config {
   adminEmails: string[];
   /** public address of the site, used in verification links */
   publicUrl: string;
+  /** behind Cloudflare (or another proxy): take the visitor's IP from CF-Connecting-IP / X-Forwarded-For */
+  trustProxy: boolean;
   /** if set, signing up requires this token */
   registrationToken: string;
   table: TableConfig;
@@ -39,6 +41,7 @@ export function loadConfig(over: Partial<Config> = {}): Config {
     botRateLimit: num('BOT_RATE_LIMIT', 30),
     maxBotsPerOwnerPerTable: num('MAX_BOTS_PER_OWNER_PER_TABLE', 2),
     adminEmails: (process.env.ADMIN_EMAILS ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
+    trustProxy: /^(1|true|yes)$/i.test(process.env.TRUST_PROXY ?? ''),
     publicUrl: (process.env.PUBLIC_URL ?? `http://localhost:${num('PORT', 8080)}`).replace(/\/$/, ''),
     registrationToken: process.env.REGISTRATION_TOKEN ?? '',
     table: {
