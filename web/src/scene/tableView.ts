@@ -1,0 +1,655 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import type { SeatInfo, WatchEvent, ActionKind } from '../protocol';
+import { Character, CHAIR_SEAT_Y } from '../characters/character';
+import { Tweens, easeInOutCubic } from '../util/tween';
+import { cardBackMaterial, cardEdgeMaterial, cardFaceMaterial, dealerButtonMaterials, feltTexture, isRed, rankLabel, suitGlyph } from './textures';
+import { makeChipPile } from './chips';
+
+const RX = 2.4;
+const RZ = 1.35;
+const TABLE_Y = 0.78;
+const CARD_Y = TABLE_Y + 0.004;
+const SEAT_ANGLES = [120, 180, 240, 300, 0, 60].map((d) => (d * Math.PI) / 180);
+const CENTER = new THREE.Vector3(0, TABLE_Y, 0.1);
+const POT_POS = new THREE.Vector3(0, TABLE_Y, 0.42);
+const DEALER_POS = new THREE.Vector3(0, TABLE_Y + 0.5, -0.6);
+const CARD_W = 0.3;
+const CARD_D = 0.42;
+const cardGeo = new THREE.BoxGeometry(CARD_W, 0.005, CARD_D);
+
+const ACTION_TEXT: Record<ActionKind, string> = {
+  post_sb: 'SMALL BLIND', post_bb: 'BIG BLIND', fold: 'FOLD', check: 'CHECK', call: 'CALL', bet: 'BET', raise: 'RAISE', allin: 'ALL-IN',
+};
+
+export const fmt = (n: number) => n.toLocaleString('en-US');
+export function cardHtml(c: string) {
+  return `<span class="card-txt ${isRed(c[1]) ? 'red' : ''}">${rankLabel(c[0])}${suitGlyph(c[1])}</span>`;
+}
+
+interface SeatView {
+  seat: number;
+  angle: number;
+  charPos: THREE.Vector3;
+  cardPos: THREE.Vector3;
+  betPos: THREE.Vector3;
+  btnPos: THREE.Vector3;
+  chair: THREE.Group;
+  info?: SeatInfo;
+  character?: Character;
+  label: HTMLDivElement;
+  /** seats nearest the camera show their plate below the character so it does not cover the felt */
+  front: boolean;
+  el: { bot: HTMLElement; botDot: HTMLElement; owner: HTMLElement; ownerDot: HTMLElement; stack: HTMLElement; badges: HTMLElement; action: HTMLElement; timer: HTMLElement; cards: HTMLElement };
+  betLabel: HTMLDivElement;
+  cards: THREE.Mesh[];
+  betPile?: THREE.Group;
+  bet: number;
+  inHand: boolean;
+  folded: boolean;
+  turnStart: number;
+  turnDeadline: number;
+  actionUntil: number;
+}
+
+function ellipsePoint(angle: number, rx: number, rz: number, y: number) {
+  return new THREE.Vector3(Math.cos(angle) * rx, y, Math.sin(angle) * rz);
+}
+
+export class TableView {
+  private renderer: THREE.WebGLRenderer;
+  private scene = new THREE.Scene();
+  private camera: THREE.PerspectiveCamera;
+  private controls: OrbitControls;
+  private tweens = new Tweens();
+  private seats: SeatView[] = [];
+  private labels: HTMLDivElement;
+  private potLabel: HTMLDivElement;
+  private board: THREE.Mesh[] = [];
+  private potPile?: THREE.Group;
+  private potAmount = 0;
+  private button: THREE.Mesh;
+  private loose: THREE.Object3D[] = [];
+  private active = true;
+  private last = performance.now();
+  private tmp = new THREE.Vector3();
+  handId = 0;
+
+  constructor(private container: HTMLElement) {
+    this.renderer = new THREE.WebGLRenderer({ antialias: true });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.05;
+    container.appendChild(this.renderer.domElement);
+
+    this.labels = document.createElement('div');
+    this.labels.className = 'labels';
+    container.appendChild(this.labels);
+    this.potLabel = document.createElement('div');
+    this.potLabel.className = 'pot-label hidden';
+    this.labels.appendChild(this.potLabel);
+
+    this.camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
+    this.camera.position.set(0, 4.7, 6.3);
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.target.set(0, 0.45, 0.55);
+    this.controls.enableDamping = true;
+    this.controls.enablePan = false;
+    this.controls.minDistance = 3;
+    this.controls.maxDistance = 13;
+    this.controls.minPolarAngle = 0.2;
+    this.controls.maxPolarAngle = 1.32;
+
+    this.buildRoom();
+    this.buildTable();
+    this.button = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 0.025, 28), dealerButtonMaterials());
+    this.button.castShadow = true;
+    this.button.position.set(0, TABLE_Y + 0.0125, -0.5);
+    this.button.visible = false;
+    this.scene.add(this.button);
+
+    SEAT_ANGLES.forEach((angle, seat) => this.seats.push(this.makeSeat(seat, angle)));
+
+    new ResizeObserver(() => this.resize()).observe(container);
+    this.resize();
+    this.renderer.setAnimationLoop(() => this.frame());
+  }
+
+  setActive(a: boolean) {
+    this.active = a;
+    if (a) this.resize();
+  }
+
+  // ------------------------------------------------------------ scene setup
+  private buildRoom() {
+    const s = this.scene;
+    s.background = new THREE.Color(0x0b0d12);
+    s.fog = new THREE.Fog(0x0b0d12, 10, 24);
+    s.add(new THREE.HemisphereLight(0xc8d8ff, 0x3a2a1a, 1.1));
+    const fill = new THREE.DirectionalLight(0xb0c0ff, 0.9);
+    fill.position.set(-4, 5, 6);
+    s.add(fill);
+    const spot = new THREE.SpotLight(0xffe2b0, 70, 14, 0.95, 0.6, 1.6);
+    spot.position.set(0, 4.2, 0.2);
+    spot.target.position.set(0, 0, 0.1);
+    spot.castShadow = true;
+    spot.shadow.mapSize.set(2048, 2048);
+    spot.shadow.bias = -0.0004;
+    spot.shadow.normalBias = 0.02;
+    s.add(spot, spot.target);
+
+    const floor = new THREE.Mesh(new THREE.CircleGeometry(16, 64), new THREE.MeshStandardMaterial({ color: 0x241811, roughness: 0.9 }));
+    floor.rotation.x = -Math.PI / 2;
+    floor.receiveShadow = true;
+    s.add(floor);
+    const rug = new THREE.Mesh(new THREE.CircleGeometry(1, 64), new THREE.MeshStandardMaterial({ color: 0x2a0d13, roughness: 1 }));
+    rug.rotation.x = -Math.PI / 2;
+    rug.scale.set(RX + 1.9, RZ + 1.9, 1);
+    rug.position.y = 0.003;
+    rug.receiveShadow = true;
+    s.add(rug);
+
+    // pendant lamp
+    const shade = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.9, 0.35, 32, 1, true), new THREE.MeshStandardMaterial({ color: 0x1d4733, roughness: 0.5, metalness: 0.3, side: THREE.DoubleSide }));
+    shade.position.set(0, 4.05, 0.1);
+    s.add(shade);
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.12, 16, 12), new THREE.MeshStandardMaterial({ color: 0xfff1d0, emissive: 0xffe2b0, emissiveIntensity: 3 }));
+    bulb.position.set(0, 3.92, 0.1);
+    s.add(bulb);
+    const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 3, 6), new THREE.MeshStandardMaterial({ color: 0x111111 }));
+    cord.position.set(0, 5.7, 0.1);
+    s.add(cord);
+  }
+
+  private buildTable() {
+    const s = this.scene;
+    const ellipse = (rx: number, rz: number) => {
+      const sh = new THREE.Shape();
+      sh.absellipse(0, 0, rx, rz, 0, Math.PI * 2, false, 0);
+      return sh;
+    };
+    const feltGeo = new THREE.ShapeGeometry(ellipse(RX, RZ), 96);
+    const uv = feltGeo.attributes.uv;
+    const pos = feltGeo.attributes.position;
+    for (let i = 0; i < pos.count; i++) uv.setXY(i, (pos.getX(i) / RX + 1) / 2, (pos.getY(i) / RZ + 1) / 2);
+    const felt = new THREE.Mesh(feltGeo, new THREE.MeshStandardMaterial({ map: feltTexture(), roughness: 0.95 }));
+    felt.rotation.x = -Math.PI / 2;
+    felt.position.y = TABLE_Y;
+    felt.receiveShadow = true;
+    s.add(felt);
+
+    const railShape = ellipse(RX + 0.3, RZ + 0.3);
+    railShape.holes.push(ellipse(RX, RZ) as unknown as THREE.Path);
+    const rail = new THREE.Mesh(
+      new THREE.ExtrudeGeometry(railShape, { depth: 0.08, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.04, bevelSegments: 4, curveSegments: 96 }),
+      new THREE.MeshStandardMaterial({ color: 0x1c1310, roughness: 0.55 }),
+    );
+    rail.rotation.x = -Math.PI / 2;
+    rail.position.y = TABLE_Y - 0.02;
+    rail.castShadow = true;
+    rail.receiveShadow = true;
+    s.add(rail);
+
+    const wood = new THREE.MeshStandardMaterial({ color: 0x4a2a17, roughness: 0.6 });
+    const apron = new THREE.Mesh(new THREE.CylinderGeometry(1, 0.96, 0.14, 96, 1, true), wood);
+    apron.scale.set(RX + 0.3, 1, RZ + 0.3);
+    apron.position.y = TABLE_Y - 0.08;
+    s.add(apron);
+    const under = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 0.02, 64), wood);
+    under.scale.set(RX + 0.25, 1, RZ + 0.25);
+    under.position.y = TABLE_Y - 0.15;
+    s.add(under);
+    const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.45, TABLE_Y - 0.2, 24), wood);
+    ped.position.y = (TABLE_Y - 0.2) / 2 + 0.05;
+    ped.castShadow = true;
+    s.add(ped);
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 0.06, 48), wood);
+    base.scale.set(1.3, 1, 0.8);
+    base.position.y = 0.03;
+    s.add(base);
+  }
+
+  private makeChair(): THREE.Group {
+    const g = new THREE.Group();
+    const leather = new THREE.MeshStandardMaterial({ color: 0x5a1a22, roughness: 0.6 });
+    const metal = new THREE.MeshStandardMaterial({ color: 0x2a2a2a, roughness: 0.4, metalness: 0.7 });
+    const seat = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.24, 0.08, 20), leather);
+    seat.position.y = CHAIR_SEAT_Y - 0.04;
+    const back = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.55, 0.08), leather);
+    back.position.set(0, CHAIR_SEAT_Y + 0.32, -0.27);
+    back.rotation.x = -0.12;
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, CHAIR_SEAT_Y - 0.08, 8), metal);
+    post.position.y = (CHAIR_SEAT_Y - 0.08) / 2 + 0.04;
+    const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.03, 16), metal);
+    foot.position.y = 0.02;
+    for (const m of [seat, back, post, foot]) { m.castShadow = true; m.receiveShadow = true; g.add(m); }
+    return g;
+  }
+
+  private makeSeat(seat: number, angle: number): SeatView {
+    const charPos = ellipsePoint(angle, RX + 0.62, RZ + 0.62, 0);
+    const cardPos = ellipsePoint(angle, RX - 0.58, RZ - 0.4, CARD_Y);
+    const betPos = cardPos.clone().lerp(CENTER, 0.4);
+    betPos.y = TABLE_Y;
+    const btnPos = cardPos.clone().lerp(CENTER, 0.18).add(new THREE.Vector3(cardPos.x > 0.1 ? -0.36 : 0.36, 0, 0));
+    btnPos.y = TABLE_Y + 0.0125;
+    const chair = this.makeChair();
+    chair.position.copy(charPos);
+    chair.rotation.y = Math.atan2(-charPos.x, -charPos.z);
+    this.scene.add(chair);
+
+    const label = document.createElement('div');
+    label.className = 'seat-label empty';
+    label.innerHTML = `
+      <div class="sl-action"></div>
+      <div class="sl-bot"><span class="dot bot-dot"></span><span class="sl-botname">Empty seat</span></div>
+      <div class="sl-owner"><span class="dot owner-dot"></span><span class="sl-ownername"></span></div>
+      <div class="sl-stack"></div>
+      <div class="sl-cards"></div>
+      <div class="sl-badges"></div>
+      <div class="sl-timer"><div></div></div>`;
+    const front = Math.sin(angle) > 0.5;
+    this.labels.appendChild(label);
+    const q = (c: string) => label.querySelector(c) as HTMLElement;
+    const betLabel = document.createElement('div');
+    betLabel.className = 'bet-label hidden';
+    this.labels.appendChild(betLabel);
+    return {
+      seat, angle, charPos, cardPos, betPos, btnPos, chair, label, betLabel, front,
+      el: { bot: q('.sl-botname'), botDot: q('.bot-dot'), owner: q('.sl-ownername'), ownerDot: q('.owner-dot'), stack: q('.sl-stack'), badges: q('.sl-badges'), action: q('.sl-action'), timer: q('.sl-timer > div'), cards: q('.sl-cards') },
+      cards: [], bet: 0, inHand: false, folded: false, turnStart: 0, turnDeadline: 0, actionUntil: 0,
+    };
+  }
+
+  // ------------------------------------------------------------ seats
+  private setSeat(info: SeatInfo) {
+    const sv = this.seats[info.seat];
+    if (!sv) return;
+    const prev = sv.info;
+    sv.info = { ...info };
+    if (!sv.character || prev?.characterId !== info.characterId || prev?.variant !== info.variant) {
+      if (sv.character) this.scene.remove(sv.character.object);
+      const c = new Character(info.characterId, info.variant, true);
+      c.object.position.copy(sv.charPos);
+      c.object.rotation.y = Math.atan2(-sv.charPos.x, -sv.charPos.z);
+      c.object.traverse((o) => { o.castShadow = true; });
+      this.scene.add(c.object);
+      sv.character = c;
+      if (prev) c.react('win', 1.2);
+    }
+    sv.label.classList.remove('empty');
+    this.refreshSeat(sv);
+  }
+
+  private clearSeat(seat: number) {
+    const sv = this.seats[seat];
+    if (sv.character) this.scene.remove(sv.character.object);
+    sv.character = undefined;
+    sv.info = undefined;
+    sv.label.classList.add('empty');
+    sv.el.bot.textContent = 'Empty seat';
+    sv.el.owner.textContent = '';
+  }
+
+  private refreshSeat(sv: SeatView) {
+    const i = sv.info;
+    if (!i) return;
+    sv.el.bot.textContent = i.botName;
+    sv.el.owner.textContent = i.ownerName + (i.ownerOnline ? '' : ' · offline');
+    sv.el.botDot.classList.toggle('on', i.botConnected);
+    sv.el.ownerDot.classList.toggle('on', i.ownerOnline);
+    sv.el.botDot.title = i.botConnected ? 'Bot connected' : 'Bot disconnected';
+    sv.el.ownerDot.title = i.ownerOnline ? 'Owner online' : 'Owner offline';
+    sv.el.stack.textContent = fmt(i.stack);
+    sv.label.classList.toggle('disconnected', !i.botConnected);
+    if (sv.character) {
+      sv.character.setBase(!i.botConnected ? 'sleep' : sv.folded ? 'fold' : sv.turnDeadline > Date.now() ? 'thinking' : 'idle');
+    }
+  }
+
+  private flash(sv: SeatView, text: string, cls: string, seconds = 1.8) {
+    sv.el.action.textContent = text;
+    sv.el.action.className = 'sl-action show ' + cls;
+    sv.actionUntil = performance.now() + seconds * 1000;
+  }
+
+  // ------------------------------------------------------------ chips & cards
+  private setBetPile(sv: SeatView, amount: number, from?: THREE.Vector3) {
+    if (sv.betPile) this.scene.remove(sv.betPile);
+    sv.betPile = undefined;
+    sv.bet = amount;
+    if (amount <= 0) return;
+    const pile = makeChipPile(amount);
+    pile.position.copy(from ?? sv.betPos);
+    this.scene.add(pile);
+    sv.betPile = pile;
+    if (from) {
+      const start = from.clone();
+      void this.tweens.add(0.45, (k) => {
+        pile.position.lerpVectors(start, sv.betPos, k);
+        pile.position.y += Math.sin(k * Math.PI) * 0.25;
+      });
+    }
+  }
+
+  private setPot(amount: number) {
+    if (this.potPile) this.scene.remove(this.potPile);
+    this.potPile = undefined;
+    this.potAmount = amount;
+    if (amount > 0) {
+      this.potPile = makeChipPile(amount);
+      this.potPile.position.copy(POT_POS);
+      this.scene.add(this.potPile);
+    }
+  }
+
+  private async sweepBets() {
+    const moving = this.seats.filter((s) => s.betPile);
+    if (!moving.length) return;
+    await Promise.all(moving.map((sv) => {
+      const pile = sv.betPile!;
+      const from = pile.position.clone();
+      sv.betPile = undefined;
+      sv.bet = 0;
+      return this.tweens.add(0.45, (k) => pile.position.lerpVectors(from, POT_POS, k), { ease: easeInOutCubic }).then(() => this.scene.remove(pile));
+    }));
+  }
+
+  private makeCard(card?: string): THREE.Mesh {
+    const face = card ? cardFaceMaterial(card) : cardBackMaterial();
+    const m = new THREE.Mesh(cardGeo, [cardEdgeMaterial, cardEdgeMaterial, face, cardBackMaterial(), cardEdgeMaterial, cardEdgeMaterial]);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    m.rotation.order = 'YXZ';
+    return m;
+  }
+
+  private dealTo(mesh: THREE.Mesh, to: THREE.Vector3, yaw: number, faceUp: boolean, delay: number) {
+    mesh.position.copy(DEALER_POS);
+    mesh.rotation.set(Math.PI, yaw + 1.5, 0);
+    mesh.visible = false;
+    this.scene.add(mesh);
+    return this.tweens.add(0.42, (k) => {
+      mesh.visible = true;
+      mesh.position.lerpVectors(DEALER_POS, to, k);
+      mesh.position.y += Math.sin(k * Math.PI) * 0.15;
+      mesh.rotation.y = yaw + 1.5 * (1 - k);
+      mesh.rotation.x = faceUp ? Math.PI * (1 - k) : Math.PI;
+    }, { delay });
+  }
+
+  private flip(mesh: THREE.Mesh, card: string, delay = 0) {
+    (mesh.material as THREE.Material[])[2] = cardFaceMaterial(card);
+    const y0 = mesh.position.y;
+    return this.tweens.add(0.5, (k) => {
+      mesh.rotation.x = Math.PI * (1 - k);
+      mesh.position.y = y0 + Math.sin(k * Math.PI) * 0.12;
+    }, { delay, ease: easeInOutCubic });
+  }
+
+  private clearTable() {
+    for (const sv of this.seats) {
+      for (const c of sv.cards) this.scene.remove(c);
+      sv.cards = [];
+      if (sv.betPile) this.scene.remove(sv.betPile);
+      sv.betPile = undefined;
+      sv.bet = 0;
+      sv.inHand = false;
+      sv.folded = false;
+      sv.turnDeadline = 0;
+      sv.el.cards.innerHTML = '';
+      sv.label.classList.remove('folded', 'winner', 'turn', 'unranked', 'out');
+      sv.el.badges.innerHTML = '';
+    }
+    for (const c of this.board) this.scene.remove(c);
+    this.board = [];
+    for (const o of this.loose) this.scene.remove(o);
+    this.loose = [];
+    this.setPot(0);
+  }
+
+  // ------------------------------------------------------------ events
+  handle(ev: WatchEvent) {
+    switch (ev.type) {
+      case 'table_state':
+        ev.seats.forEach((s) => this.setSeat(s));
+        break;
+      case 'seat_update':
+        this.setSeat(ev.seat);
+        break;
+      case 'seat_leave':
+        this.clearSeat(ev.seat);
+        break;
+      case 'presence':
+        for (const sv of this.seats) if (sv.info?.ownerId === ev.ownerId) { sv.info.ownerOnline = ev.online; this.refreshSeat(sv); }
+        break;
+      case 'bot_status':
+        for (const sv of this.seats) if (sv.info?.botId === ev.botId) {
+          sv.info.botConnected = ev.connected;
+          this.refreshSeat(sv);
+          this.flash(sv, ev.connected ? 'RECONNECTED' : 'DISCONNECTED', ev.connected ? 'ok' : 'bad', 2.5);
+        }
+        break;
+      case 'hand_start': this.onHandStart(ev); break;
+      case 'turn': {
+        for (const sv of this.seats) { sv.turnDeadline = 0; sv.label.classList.remove('turn'); this.refreshSeat(sv); }
+        const sv = this.seats[ev.seat];
+        sv.turnStart = Date.now();
+        sv.turnDeadline = ev.deadline;
+        sv.label.classList.add('turn');
+        this.refreshSeat(sv);
+        break;
+      }
+      case 'action': this.onAction(ev); break;
+      case 'street': void this.onStreet(ev); break;
+      case 'showdown':
+        ev.reveals.forEach((r, i) => {
+          const sv = this.seats[r.seat];
+          sv.cards.forEach((m, j) => void this.flip(m, r.cards[j], i * 0.25 + j * 0.08));
+          sv.el.cards.innerHTML = r.cards.map(cardHtml).join(' ') + `<div class="sl-hand">${r.handName}</div>`;
+        });
+        break;
+      case 'hand_end': void this.onHandEnd(ev); break;
+      case 'rebuy': {
+        const sv = this.seats[ev.seat];
+        if (sv.info) { sv.info.stack = ev.stack; this.refreshSeat(sv); }
+        this.flash(sv, 'REBUY', 'info', 2.2);
+        break;
+      }
+    }
+  }
+
+  private onHandStart(ev: Extract<WatchEvent, { type: 'hand_start' }>) {
+    this.clearTable();
+    this.handId = ev.handId;
+    const btn = this.seats[ev.button];
+    this.button.visible = true;
+    const from = this.button.position.clone();
+    void this.tweens.add(0.6, (k) => {
+      this.button.position.lerpVectors(from, btn.btnPos, k);
+      this.button.position.y = TABLE_Y + 0.0125 + Math.sin(k * Math.PI) * 0.1;
+    });
+    for (const p of ev.players) {
+      const sv = this.seats[p.seat];
+      sv.inHand = true;
+      if (sv.info) sv.info.stack = p.stack;
+      if (ev.unranked.includes(p.seat)) {
+        sv.label.classList.add('unranked');
+        sv.el.badges.innerHTML = '<span class="badge unranked" title="Two or more bots of the same owner are in this hand: winnings do not count on the leaderboard">UNRANKED</span>';
+      }
+      this.refreshSeat(sv);
+    }
+    for (const sv of this.seats) if (!sv.inHand && sv.info) sv.label.classList.add('out');
+    // deal two rounds, starting left of the button
+    const order = ev.players.map((p) => p.seat).sort((a, b) => ((a - ev.button + 5) % 6) - ((b - ev.button + 5) % 6));
+    let d = 0.5;
+    for (let r = 0; r < 2; r++) {
+      for (const s of order) {
+        const sv = this.seats[s];
+        const m = this.makeCard();
+        const to = sv.cardPos.clone().add(new THREE.Vector3(r === 0 ? -0.16 : 0.16, r * 0.006, 0));
+        sv.cards.push(m);
+        void this.dealTo(m, to, Math.PI + (r === 0 ? 0.07 : -0.07), false, d);
+        d += 0.09;
+      }
+    }
+  }
+
+  private onAction(ev: Extract<WatchEvent, { type: 'action' }>) {
+    const sv = this.seats[ev.seat];
+    sv.turnDeadline = 0;
+    sv.label.classList.remove('turn');
+    if (sv.info) sv.info.stack = ev.stack;
+    let text = ACTION_TEXT[ev.action];
+    if (ev.action === 'call' || ev.action === 'bet' || ev.action === 'raise' || ev.action === 'allin') text += ' ' + fmt(ev.action === 'raise' || ev.action === 'bet' ? ev.betTotal : ev.amount);
+    let cls = ev.action === 'fold' ? 'fold' : ev.action === 'allin' ? 'allin' : ev.action === 'raise' || ev.action === 'bet' ? 'raise' : 'neutral';
+    if (ev.timeout) { text = 'TIMEOUT · ' + text; cls = 'bad'; }
+    this.flash(sv, text, cls, ev.action.startsWith('post') ? 1.2 : 2);
+
+    if (ev.action === 'fold') {
+      sv.folded = true;
+      sv.label.classList.add('folded');
+      sv.cards.forEach((m, i) => {
+        const from = m.position.clone();
+        const to = new THREE.Vector3((Math.random() - 0.5) * 0.12, CARD_Y + 0.006 * (this.loose.length + i), -0.86 + (Math.random() - 0.5) * 0.06);
+        const yaw0 = m.rotation.y;
+        const yaw1 = Math.PI + 0.9 + (Math.random() - 0.5) * 1.2;
+        void this.tweens.add(0.5, (k) => {
+          m.position.lerpVectors(from, to, k);
+          m.position.y += Math.sin(k * Math.PI) * 0.12;
+          m.rotation.y = yaw0 + (yaw1 - yaw0) * k;
+        }, { delay: i * 0.05 });
+      });
+      this.loose.push(...sv.cards);
+      sv.cards = [];
+    } else if (ev.amount > 0 && sv.character) {
+      sv.character.react('act', 0.9);
+      const from = sv.character.headWorld(this.tmp).clone();
+      from.y = TABLE_Y + 0.05;
+      from.lerp(sv.betPos, 0.25);
+      this.setBetPile(sv, ev.betTotal, from);
+    } else if (sv.character) {
+      sv.character.react('act', 0.5);
+    }
+    this.refreshSeat(sv);
+  }
+
+  private async onStreet(ev: Extract<WatchEvent, { type: 'street' }>) {
+    await this.sweepBets();
+    this.setPot(ev.pot);
+    const newCards = ev.board.slice(this.board.length);
+    const start = this.board.length;
+    newCards.forEach((c, i) => {
+      const idx = start + i;
+      const m = this.makeCard(c);
+      this.board.push(m);
+      const to = new THREE.Vector3(-0.72 + idx * 0.36, CARD_Y, -0.12);
+      void this.dealTo(m, to, Math.PI, true, i * 0.15);
+    });
+  }
+
+  private async onHandEnd(ev: Extract<WatchEvent, { type: 'hand_end' }>) {
+    for (const sv of this.seats) { sv.turnDeadline = 0; sv.label.classList.remove('turn'); }
+    await this.sweepBets();
+    const total = ev.pots.reduce((a, p) => a + p.amount, 0);
+    this.setPot(total);
+    await new Promise((r) => setTimeout(r, 400));
+    this.setPot(0);
+    const moves: Promise<void>[] = [];
+    for (const pot of ev.pots) {
+      for (const w of pot.winners) {
+        const sv = this.seats[w.seat];
+        const pile = makeChipPile(w.amount);
+        pile.position.copy(POT_POS);
+        this.scene.add(pile);
+        this.loose.push(pile);
+        const target = sv.betPos.clone();
+        moves.push(this.tweens.add(0.8, (k) => {
+          pile.position.lerpVectors(POT_POS, target, k);
+          pile.position.y += Math.sin(k * Math.PI) * 0.3;
+        }, { ease: easeInOutCubic }));
+        sv.label.classList.add('winner');
+        sv.character?.react('win', 2.8);
+        this.flash(sv, `WINS ${fmt(w.amount)}${ev.pots.length > 1 || pot.winners.length > 1 ? '' : ''}`, 'win', 3);
+      }
+    }
+    await Promise.all(moves);
+    for (const s of ev.stacks) {
+      const sv = this.seats[s.seat];
+      if (sv.info) { sv.info.stack = s.stack; this.refreshSeat(sv); }
+    }
+  }
+
+  // ------------------------------------------------------------ loop
+  private resize() {
+    const w = this.container.clientWidth;
+    const h = this.container.clientHeight;
+    if (!w || !h) return;
+    this.renderer.setSize(w, h);
+    this.camera.aspect = w / h;
+    // pull back on narrow screens so the whole table fits
+    this.camera.fov = w / h < 1 ? 60 : w / h < 1.4 ? 46 : 40;
+    this.camera.updateProjectionMatrix();
+  }
+
+  private project(v: THREE.Vector3, el: HTMLElement, w: number, h: number, clampHalf = 0) {
+    this.tmp.copy(v).project(this.camera);
+    const hidden = this.tmp.z > 1;
+    let x = ((this.tmp.x + 1) / 2) * w;
+    // keep name plates fully on screen on narrow viewports
+    if (clampHalf) x = Math.min(Math.max(x, clampHalf + 4), w - clampHalf - 4);
+    el.style.transform = `translate(${x}px, ${((1 - this.tmp.y) / 2) * h}px)`;
+    el.style.visibility = hidden ? 'hidden' : '';
+  }
+
+  private frame() {
+    const now = performance.now();
+    const dt = Math.min(0.05, (now - this.last) / 1000);
+    this.last = now;
+    this.tweens.tick(now / 1000);
+    for (const sv of this.seats) sv.character?.update(dt);
+    if (!this.active) return;
+    this.controls.update();
+
+    const w = this.container.clientWidth;
+    const h = this.container.clientHeight;
+    const wall = Date.now();
+    const head = new THREE.Vector3();
+    const narrow = w < 700;
+    for (const sv of this.seats) {
+      // on phones the side seats also go below, otherwise their plates collide with the back seats
+      const below = sv.front || (narrow && Math.abs(Math.sin(sv.angle)) < 0.5);
+      sv.label.classList.toggle('below', below);
+      if (below) head.copy(sv.charPos).multiplyScalar(1.08).setY(0.02);
+      else {
+        if (sv.character) sv.character.headWorld(head);
+        else head.copy(sv.charPos).setY(1.2);
+        head.y += 0.62;
+      }
+      this.project(head, sv.label, w, h, w < 900 ? 54 : 78);
+      if (sv.turnDeadline > wall) {
+        const frac = (sv.turnDeadline - wall) / (sv.turnDeadline - sv.turnStart);
+        sv.el.timer.style.width = `${frac * 100}%`;
+        sv.el.timer.parentElement!.classList.toggle('low', frac < 0.3);
+      }
+      if (sv.actionUntil && now > sv.actionUntil) {
+        sv.el.action.classList.remove('show');
+        sv.actionUntil = 0;
+      }
+      if (sv.bet > 0) {
+        sv.betLabel.textContent = fmt(sv.bet);
+        sv.betLabel.classList.remove('hidden');
+        this.project(this.tmp.copy(sv.betPos).setY(TABLE_Y), sv.betLabel, w, h);
+      } else sv.betLabel.classList.add('hidden');
+    }
+    if (this.potAmount > 0) {
+      this.potLabel.textContent = 'Pot ' + fmt(this.potAmount);
+      this.potLabel.classList.remove('hidden');
+      this.project(POT_POS.clone().setY(TABLE_Y), this.potLabel, w, h);
+    } else this.potLabel.classList.add('hidden');
+
+    this.renderer.render(this.scene, this.camera);
+  }
+}
