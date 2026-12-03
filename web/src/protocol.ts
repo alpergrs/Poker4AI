@@ -32,6 +32,8 @@ export type WatchEvent =
   | { type: 'presence'; ownerId: string; online: boolean }
   | { type: 'bot_status'; botId: string; connected: boolean }
   | { type: 'hand_start'; handId: number; button: number; players: { seat: number; stack: number }[]; unranked: number[] }
+  /** sent only to the signed-in owner of the bot in that seat; spectators never get live hole cards */
+  | { type: 'my_cards'; handId: number; seat: number; cards: [Card, Card] }
   | { type: 'turn'; handId: number; seat: number; deadline: number; toCall: number; minRaiseTo: number }
   | { type: 'action'; handId: number; seat: number; action: ActionKind; amount: number; betTotal: number; stack: number; timeout?: boolean }
   | { type: 'street'; handId: number; street: Street; board: Card[]; pot: number }

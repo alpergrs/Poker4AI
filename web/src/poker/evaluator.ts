@@ -36,17 +36,48 @@ function score5(cs: string[]): number {
 }
 
 export function best7(cards: string[]): { score: number; name: string; category: number } {
+  // best 5-card hand out of 5, 6 or 7 cards
   let best = -1;
-  for (let i = 0; i < cards.length; i++) {
-    for (let j = i + 1; j < cards.length; j++) {
-      const five = cards.filter((_, k) => k !== i && k !== j);
-      const s = five.length === 5 ? score5(five) : -1;
-      if (s > best) best = s;
-    }
-  }
-  if (cards.length === 5) best = score5(cards);
+  const n = cards.length;
+  const pick: string[] = [];
+  const rec = (start: number) => {
+    if (pick.length === 5) { best = Math.max(best, score5(pick)); return; }
+    for (let i = start; i <= n - (5 - pick.length); i++) { pick.push(cards[i]); rec(i + 1); pick.pop(); }
+  };
+  rec(0);
   const category = Math.floor(best / 15 ** 5);
   let name = HAND_NAMES[category];
   if (category === 8 && Math.floor(best / 15 ** 4) % 15 === 14) name = 'Royal Flush';
   return { score: best, name, category };
+}
+
+const NAME: Record<number, [string, string]> = {
+  2: ['Two', 'Twos'], 3: ['Three', 'Threes'], 4: ['Four', 'Fours'], 5: ['Five', 'Fives'], 6: ['Six', 'Sixes'],
+  7: ['Seven', 'Sevens'], 8: ['Eight', 'Eights'], 9: ['Nine', 'Nines'], 10: ['Ten', 'Tens'], 11: ['Jack', 'Jacks'],
+  12: ['Queen', 'Queens'], 13: ['King', 'Kings'], 14: ['Ace', 'Aces'],
+};
+
+/** Readable strength of a holding: "Pocket Kings", "A-K suited", "Kings and Sevens", "Flush, Ace high"... */
+export function describeHand(hole: string[], board: string[]): string {
+  if (board.length < 3) {
+    const [a, b] = hole.map(cardRank).sort((x, y) => y - x);
+    if (a === b) return `Pocket ${NAME[a][1]}`;
+    const r = (n: number) => '23456789TJQKA'[n - 2].replace('T', '10');
+    return `${r(a)}-${r(b)} ${hole[0][1] === hole[1][1] ? 'suited' : 'offsuit'}`;
+  }
+  const { score, category } = best7([...hole, ...board]);
+  const tb = (i: number) => Math.floor(score / 15 ** (4 - i)) % 15;
+  const one = (i: number) => NAME[tb(i)][0];
+  const many = (i: number) => NAME[tb(i)][1];
+  switch (category) {
+    case 0: return `${one(0)} high`;
+    case 1: return `Pair of ${many(0)}`;
+    case 2: return `${many(0)} and ${many(1)}`;
+    case 3: return `Three ${many(0)}`;
+    case 4: return `Straight, ${one(0)} high`;
+    case 5: return `Flush, ${one(0)} high`;
+    case 6: return `${many(0)} full of ${many(1)}`;
+    case 7: return `Four ${many(0)}`;
+    default: return tb(0) === 14 ? 'Royal Flush' : `Straight Flush, ${one(0)} high`;
+  }
 }

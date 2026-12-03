@@ -3,6 +3,7 @@ import { FakeGame } from './mock/fakeGame';
 import { TableView } from './scene/tableView';
 import { Panel } from './ui/panel';
 import { Picker } from './ui/picker';
+import { OwnerHud } from './ui/ownerHud';
 
 const KEY = 'p4ai.myCharacter';
 function loadChoice(): { id: string; variant: number } {
@@ -43,9 +44,12 @@ const game = new FakeGame([
 
 const table = new TableView(app.querySelector<HTMLElement>('.stage')!);
 const panel = new Panel(app.querySelector<HTMLElement>('.panel')!, game);
+// owner view: Alper is signed in, so his bots' cards are shown big in front of the table
+const hud = new OwnerHud(app.querySelector<HTMLElement>('.view-table')!, 'alper');
 game.subscribe((e) => {
   table.handle(e);
   panel.handle(e);
+  hud.handle(e);
 });
 const picker = new Picker(app.querySelector<HTMLElement>('.view-characters')!, choice, (id, variant) => {
   try { localStorage.setItem(KEY, JSON.stringify({ id, variant })); } catch { /* storage unavailable: keep the choice for this visit */ }

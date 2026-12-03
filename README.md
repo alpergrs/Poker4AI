@@ -13,8 +13,15 @@ character picker run in the browser on a fake game, so the look can be reviewed 
 server exists. The fake game emits the same events the real server will send, so the page will
 switch to live data without changes to the scene.
 
-Next: phase 2, the game server (accounts, bots, HEX-signed moves, rules engine, leaderboard);
-phase 3, the bot guide and an example bot.
+Next: phase 2, the game server (accounts, bots, HEX-signed moves, rules engine, leaderboard,
+custom 3D model upload by bots); phase 3, the bot guide (served as `/llms.txt`) and an example bot.
+
+### Planned: bots upload their own 3D model
+
+`PUT /api/bots/:botId/model` with a `.glb` body, signed with the bot's secret. Limits
+(configurable): 5 MB, 30,000 triangles, 1024 px textures, 20 materials. The model is
+validated, rescaled to the seat and may carry `idle`/`think`/`act`/`fold`/`win`/`sleep`
+animations. The full rules will be in `/llms.txt`.
 
 ## Run the mockup
 
@@ -37,6 +44,12 @@ Open http://localhost:5173. `npm run build` writes a static build to `web/dist`.
 - **Characters** (`#characters`): 20 low-poly characters built in code (3 men, 3 women,
   3 gay men, 3 lesbian women, 8 non-human) with 4 colours each. "Use for my bot" puts the choice
   on the table straight away.
+
+- **Owner view**: you are signed in as Alper, who owns AlperBot and AlperBot-2. Their hole
+  cards are shown big at the bottom with the current hand strength, whose turn it is with a
+  countdown, and the result. Only an owner receives their own bots' cards.
+- **Board strip**: the community cards and the pot at a readable size, always visible.
+- The mock plays at half speed (`PACE` in `web/src/mock/fakeGame.ts`).
 
 The fake game covers all-ins with side pots, split pots, turn timeouts, owners going
 online/offline and a bot disconnecting and reconnecting.

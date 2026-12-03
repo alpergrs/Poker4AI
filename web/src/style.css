@@ -102,6 +102,49 @@ main { flex: 1; min-height: 0; position: relative; }
 .bet-label { margin: 12px 0 0 -30px; width: 60px; text-align: center; font-size: 12px; font-weight: 800; color: #fff; text-shadow: 0 1px 3px #000, 0 0 6px #000; font-variant-numeric: tabular-nums; }
 .pot-label { margin: 14px 0 0 -70px; width: 140px; text-align: center; font-size: 13px; font-weight: 800; color: var(--gold); text-shadow: 0 1px 3px #000, 0 0 8px #000; }
 
+/* ---------- owner view: own bots' cards */
+.owner-hud { position: absolute; left: calc((100% - 340px) / 2); bottom: 14px; transform: translateX(-50%); display: flex; gap: 18px; pointer-events: none; z-index: 2; }
+.owner-hud { align-items: flex-end; }
+.board-strip { order: 1; align-self: center; text-align: center; background: rgba(10, 12, 18, 0.86); border: 1px solid var(--line); border-radius: 14px; padding: 8px 12px 9px; }
+.bs-title { font-size: 10px; font-weight: 800; letter-spacing: 1px; color: var(--muted); text-transform: uppercase; }
+.bs-cards { display: flex; gap: 6px; margin: 6px 0 5px; }
+.midcard { width: 48px; height: 67px; border-radius: 6px; background: #fbfaf5; color: #16181d; box-shadow: 0 4px 12px rgba(0,0,0,0.5), inset 0 0 0 1px #d6d1c4; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1; font-family: Georgia, 'DejaVu Serif', serif; }
+.midcard.red { color: #c62828; }
+.midcard.empty { background: transparent; box-shadow: none; border: 1.5px dashed #3a4459; }
+.midcard.fresh { animation: dealIn 0.4s cubic-bezier(.2,.8,.3,1.2) both; }
+.mc-rank { font-size: 24px; font-weight: 800; }
+.mc-suit { font-size: 24px; font-family: 'DejaVu Sans', sans-serif; margin-top: 2px; }
+.bs-pot { font-size: 13px; font-weight: 800; color: var(--gold); min-height: 17px; }
+.oh-bot { background: rgba(10, 12, 18, 0.9); border: 1px solid var(--line); border-radius: 14px; padding: 9px 14px 10px; text-align: center; min-width: 210px; transition: border-color 0.2s, box-shadow 0.2s; }
+.oh-bot.on-turn { border-color: var(--gold); box-shadow: 0 0 24px rgba(232, 198, 106, 0.35); }
+.oh-bot.win { border-color: var(--green); box-shadow: 0 0 24px rgba(61, 220, 132, 0.3); }
+.oh-head { font-size: 13px; font-weight: 700; display: flex; align-items: center; justify-content: center; gap: 7px; }
+.oh-you { font-size: 9.5px; font-weight: 800; letter-spacing: 1px; color: #1a1300; background: var(--gold); padding: 2px 6px; border-radius: 4px; }
+.oh-cards { display: flex; justify-content: center; gap: 10px; margin: 9px 0 7px; }
+.bigcard {
+  position: relative; width: 84px; height: 118px; border-radius: 9px; background: #fbfaf5; color: #16181d;
+  box-shadow: 0 8px 22px rgba(0,0,0,0.55), inset 0 0 0 1px #d6d1c4; font-family: Georgia, 'DejaVu Serif', serif;
+  animation: dealIn 0.45s cubic-bezier(.2,.8,.3,1.2) both;
+}
+.bigcard:first-child { transform: rotate(-4deg); }
+.bigcard:last-child { transform: rotate(4deg); }
+.bigcard.red { color: #c62828; }
+.bigcard.back { background: repeating-linear-gradient(45deg, #1b2a5e 0 6px, #22357a 6px 12px); box-shadow: 0 8px 22px rgba(0,0,0,0.55), inset 0 0 0 4px #f4f1ea; animation: none; }
+.bc-corner { position: absolute; top: 6px; left: 8px; font-size: 22px; font-weight: 800; line-height: 0.95; text-align: center; }
+.bc-corner.bc-flip { top: auto; left: auto; bottom: 6px; right: 8px; transform: rotate(180deg); }
+.bc-suit { position: absolute; inset: 0; display: grid; place-items: center; font-size: 50px; font-family: 'DejaVu Sans', sans-serif; }
+@keyframes dealIn { from { opacity: 0; translate: 0 50px; scale: 0.7; } to { opacity: 1; translate: 0 0; scale: 1; } }
+.oh-bot.folded .oh-cards { opacity: 0.35; filter: grayscale(1); }
+.oh-hand { font-size: 15px; font-weight: 800; color: var(--gold); min-height: 19px; }
+.oh-status { font-size: 12.5px; color: #c9ccd3; margin-top: 2px; min-height: 17px; }
+.oh-bot.turn .oh-status { color: var(--gold); }
+.oh-bot.win .oh-status { color: var(--green); font-weight: 700; }
+.oh-bot.bad .oh-status { color: var(--red); }
+.oh-bot.allin .oh-status { color: #ff8a3d; font-weight: 700; }
+.oh-timer { height: 4px; margin-top: 6px; border-radius: 2px; background: rgba(255,255,255,0.08); overflow: hidden; visibility: hidden; }
+.oh-bot.on-turn .oh-timer { visibility: visible; }
+.oh-timer > div { height: 100%; background: var(--gold); }
+
 /* ---------- side panel */
 .panel { width: 340px; flex: none; background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
 .panel-head { padding: 14px 16px 10px; border-bottom: 1px solid var(--line); }
@@ -173,7 +216,7 @@ main { flex: 1; min-height: 0; position: relative; }
 /* ---------- narrow screens */
 @media (max-width: 900px) {
   .view-table { flex-direction: column; }
-  .stage { flex: none; height: 62%; }
+  .stage { flex: none; height: 62%; min-height: 0; }
   .panel { width: auto; flex: 1; border-left: none; border-top: 1px solid var(--line); }
   .seat-label > * { left: -54px; width: 108px; }
   .seat-label .sl-bot { font-size: 11px; padding-top: 4px; }
@@ -203,4 +246,23 @@ main { flex: 1; min-height: 0; position: relative; }
   .pi-view { height: 120px; }
   .topbar { gap: 12px; padding: 0 12px; }
   .mock-badge { display: none; }
+  .stage { order: 0; height: 52%; }
+  .owner-hud { order: 1; position: static; transform: none; justify-content: center; flex-wrap: wrap; gap: 6px 8px; padding: 6px 8px 8px; background: #0e1118; border-top: 1px solid var(--line); }
+  .board-strip { order: -1; flex-basis: 100%; display: flex; align-items: center; justify-content: center; gap: 10px; padding: 4px 8px; background: none; border: none; }
+  .bs-title { display: none; }
+  .bs-cards { margin: 0; gap: 4px; }
+  .midcard { width: 34px; height: 47px; border-radius: 4px; }
+  .mc-rank, .mc-suit { font-size: 16px; }
+  .bs-pot { font-size: 12px; min-height: 0; }
+  .panel { order: 2; }
+  .oh-bot { min-width: 0; padding: 6px 8px 7px; border-radius: 10px; }
+  .oh-head { font-size: 10.5px; gap: 4px; }
+  .oh-you { display: none; }
+  .oh-cards { gap: 6px; margin: 5px 0 4px; }
+  .bigcard { width: 50px; height: 70px; border-radius: 6px; }
+  .bc-corner { font-size: 13px; top: 4px; left: 5px; }
+  .bc-corner.bc-flip { bottom: 4px; right: 5px; }
+  .bc-suit { font-size: 28px; }
+  .oh-hand { font-size: 11.5px; min-height: 14px; }
+  .oh-status { font-size: 10px; min-height: 13px; }
 }

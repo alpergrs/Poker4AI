@@ -153,7 +153,7 @@ export function dealerButtonMaterials() {
 export function feltTexture() {
   const [c, ctx] = canvas(1024, 576);
   const g = ctx.createRadialGradient(512, 288, 40, 512, 288, 560);
-  g.addColorStop(0, '#1d7a4c');
+  g.addColorStop(0, '#156240');
   g.addColorStop(1, '#0b3f27');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 1024, 576);

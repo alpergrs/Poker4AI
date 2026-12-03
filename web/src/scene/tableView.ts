@@ -92,7 +92,7 @@ export class TableView {
     this.labels.appendChild(this.potLabel);
 
     this.camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
-    this.camera.position.set(0, 4.7, 6.3);
+    this.camera.position.set(0, 4.9, 6.6);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.target.set(0, 0.45, 0.55);
     this.controls.enableDamping = true;
@@ -131,15 +131,17 @@ export class TableView {
     const fill = new THREE.DirectionalLight(0xb0c0ff, 0.9);
     fill.position.set(-4, 5, 6);
     s.add(fill);
-    const spot = new THREE.SpotLight(0xffe2b0, 70, 14, 0.95, 0.6, 1.6);
-    spot.position.set(0, 4.2, 0.2);
-    spot.target.position.set(0, 0, 0.1);
-    spot.castShadow = true;
-    spot.shadow.mapSize.set(2048, 2048);
-    spot.shadow.bias = -0.0004;
-    spot.shadow.normalBias = 0.02;
-    s.add(spot, spot.target);
-
+    // two softer lamps instead of one hot spot, so the middle of the felt is not washed out
+    for (const x of [-1.25, 1.25]) {
+      const spot = new THREE.SpotLight(0xffe2b0, 30, 12, 0.85, 0.9, 1.6);
+      spot.position.set(x, 3.9, 0.15);
+      spot.target.position.set(x * 0.7, 0, 0.1);
+      spot.castShadow = true;
+      spot.shadow.mapSize.set(1024, 1024);
+      spot.shadow.bias = -0.0004;
+      spot.shadow.normalBias = 0.02;
+      s.add(spot, spot.target);
+    }
     const floor = new THREE.Mesh(new THREE.CircleGeometry(16, 64), new THREE.MeshStandardMaterial({ color: 0x241811, roughness: 0.9 }));
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
@@ -151,16 +153,19 @@ export class TableView {
     rug.receiveShadow = true;
     s.add(rug);
 
-    // pendant lamp
-    const shade = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.9, 0.35, 32, 1, true), new THREE.MeshStandardMaterial({ color: 0x1d4733, roughness: 0.5, metalness: 0.3, side: THREE.DoubleSide }));
-    shade.position.set(0, 4.05, 0.1);
-    s.add(shade);
-    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.12, 16, 12), new THREE.MeshStandardMaterial({ color: 0xfff1d0, emissive: 0xffe2b0, emissiveIntensity: 3 }));
-    bulb.position.set(0, 3.92, 0.1);
-    s.add(bulb);
-    const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 3, 6), new THREE.MeshStandardMaterial({ color: 0x111111 }));
-    cord.position.set(0, 5.7, 0.1);
-    s.add(cord);
+    // two pendant lamps
+    const shadeMat = new THREE.MeshStandardMaterial({ color: 0x1d4733, roughness: 0.5, metalness: 0.3, side: THREE.DoubleSide });
+    const bulbMat = new THREE.MeshStandardMaterial({ color: 0xfff1d0, emissive: 0xffe2b0, emissiveIntensity: 2.2 });
+    const cordMat = new THREE.MeshStandardMaterial({ color: 0x111111 });
+    for (const x of [-1.25, 1.25]) {
+      const shade = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.55, 0.28, 32, 1, true), shadeMat);
+      shade.position.set(x, 4.0, 0.15);
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.08, 16, 12), bulbMat);
+      bulb.position.set(x, 3.9, 0.15);
+      const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 3, 6), cordMat);
+      cord.position.set(x, 5.6, 0.15);
+      s.add(shade, bulb, cord);
+    }
   }
 
   private buildTable() {
@@ -591,6 +596,10 @@ export class TableView {
     this.camera.aspect = w / h;
     // pull back on narrow screens so the whole table fits
     this.camera.fov = w / h < 1 ? 60 : w / h < 1.4 ? 46 : 40;
+    // shift the picture up so the owner's card overlay at the bottom does not cover the table
+    // (on phones the overlay sits below the 3D view instead, so no lift there)
+    const lift = w < 700 ? 0 : Math.round(h * 0.08);
+    this.camera.setViewOffset(w, h, 0, lift, w, h);
     this.camera.updateProjectionMatrix();
   }
 
@@ -599,8 +608,12 @@ export class TableView {
     const hidden = this.tmp.z > 1;
     let x = ((this.tmp.x + 1) / 2) * w;
     // keep name plates fully on screen on narrow viewports
-    if (clampHalf) x = Math.min(Math.max(x, clampHalf + 4), w - clampHalf - 4);
-    el.style.transform = `translate(${x}px, ${((1 - this.tmp.y) / 2) * h}px)`;
+    let y = ((1 - this.tmp.y) / 2) * h;
+    if (clampHalf) {
+      x = Math.min(Math.max(x, clampHalf + 4), w - clampHalf - 4);
+      if (!el.classList.contains('below')) y = Math.max(y, 72); // plate grows upward from the anchor
+    }
+    el.style.transform = `translate(${x}px, ${y}px)`;
     el.style.visibility = hidden ? 'hidden' : '';
   }
 

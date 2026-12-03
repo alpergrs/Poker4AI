@@ -1,9 +1,12 @@
 // Mock table: plays plausible NLHE hands between 6 fake bots and emits the same
 // WatchEvents the real server will send. Mock-grade rules; the real engine lives on the server.
 import type { ActionKind, DataSource, LeaderRow, PotResult, SeatInfo, Street, WatchEvent } from '../protocol';
-import { best7, cardRank } from './evaluator';
+import { best7, cardRank } from '../poker/evaluator';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+/** playback speed of the mock: 0.5 = half speed. The 10 s turn deadline stays real time. */
+const PACE = 0.5;
+const wait = (ms: number) => sleep(ms / PACE);
 const rnd = Math.random;
 const BUYIN = 2000;
 
@@ -49,6 +52,7 @@ export class FakeGame implements DataSource {
   private board: string[] = [];
   private stats = new Map<string, { hands: number; points: number; rebuys: number }>();
   private reconnectAt = new Map<string, number>();
+  private me = 'alper';
 
   constructor(bots: MockBot[]) {
     this.seats = bots.map((b, i) => ({
@@ -117,10 +121,10 @@ export class FakeGame implements DataSource {
   }
 
   private async loop() {
-    await sleep(1200);
+    await wait(1200);
     for (;;) {
       await this.playHand();
-      await sleep(3200);
+      await wait(3200);
     }
   }
 
@@ -173,11 +177,15 @@ export class FakeGame implements DataSource {
     this.board = [];
 
     this.emit({ type: 'hand_start', handId, button: this.button, players: players.map((p) => ({ seat: p.info.seat, stack: p.info.stack })), unranked });
-    await sleep(700);
+    await wait(700);
     this.post(handId, sbSeat, this.sb, 'post_sb');
     this.post(handId, bbSeat, this.bb, 'post_bb');
     for (let r = 0; r < 2; r++) for (const p of players) p.hole.push(deck.pop()!);
-    await sleep(1400);
+    // the signed-in owner (Alper in the mock) receives his own bots' hole cards
+    for (const p of players) {
+      if (p.info.ownerId === this.me) this.emit({ type: 'my_cards', handId, seat: p.info.seat, cards: [p.hole[0], p.hole[1]] });
+    }
+    await wait(1400);
 
     await this.bettingRound(handId, headsUp ? sbSeat : this.next(bbSeat, (p) => p.inHand), this.bb, scenario);
 
@@ -187,11 +195,11 @@ export class FakeGame implements DataSource {
       for (const p of this.seats) p.bet = 0;
       for (let i = 0; i < n; i++) this.board.push(preset.length ? preset.shift()! : deck.pop()!);
       this.emit({ type: 'street', handId, street, board: [...this.board], pot: this.pot() });
-      await sleep(1300);
+      await wait(1300);
       if (this.seats.filter(this.canAct).length >= 2) {
         await this.bettingRound(handId, this.next(this.button, (p) => p.inHand), 0, scenario);
       } else {
-        await sleep(900);
+        await wait(900);
       }
     }
 
@@ -213,7 +221,7 @@ export class FakeGame implements DataSource {
       while (this.board.length < 5) this.board.push(preset.length ? preset.shift()! : deck.pop()!);
       const reveals = live.map((p) => ({ seat: p.info.seat, cards: [p.hole[0], p.hole[1]] as [string, string], handName: best7([...p.hole, ...this.board]).name }));
       this.emit({ type: 'showdown', handId, reveals });
-      await sleep(2200);
+      await wait(2200);
       pots = this.sidePots();
     }
     for (const pot of pots) for (const w of pot.winners) this.seats[w.seat].info.stack += w.amount;
@@ -225,7 +233,7 @@ export class FakeGame implements DataSource {
       const delta = p.info.stack - p.start;
       s.points += unranked.includes(p.info.seat) && delta > 0 ? 0 : delta; // same-owner rule
     }
-    await sleep(1800);
+    await wait(1800);
     for (const p of players) {
       if (p.info.stack === 0) {
         p.info.stack = BUYIN;
@@ -291,7 +299,7 @@ export class FakeGame implements DataSource {
         await sleep(this.turnMs);
         kind = toCall === 0 ? 'check' : 'fold';
       } else {
-        await sleep(450 + rnd() * 1100);
+        await wait(450 + rnd() * 1100);
         [kind, raiseTo] = this.decide(p, toCall, currentBet, minRaise, scenario);
       }
 
