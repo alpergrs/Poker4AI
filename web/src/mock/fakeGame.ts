@@ -1,7 +1,7 @@
 // Mock table: plays plausible NLHE hands between 6 fake bots and emits the same
 // WatchEvents the real server will send. Mock-grade rules; the real engine lives on the server.
-import type { ActionKind, DataSource, LeaderRow, PotResult, SeatInfo, Street, WatchEvent } from '../protocol';
-import { best7, cardRank } from '../poker/evaluator';
+import type { ActionKind, DataSource, LeaderRow, PotResult, SeatInfo, Street, WatchEvent } from '../../../shared/protocol';
+import { best7, cardRank } from '../../../shared/evaluator';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 /** playback speed of the mock: 0.5 = half speed. The 10 s turn deadline stays real time. */

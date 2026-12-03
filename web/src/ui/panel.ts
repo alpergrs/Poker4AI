@@ -1,4 +1,4 @@
-import type { DataSource, WatchEvent } from '../protocol';
+import type { DataSource, WatchEvent } from '../../../shared/protocol';
 import { cardHtml, fmt } from '../scene/tableView';
 import { charById } from '../characters/defs';
 

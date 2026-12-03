@@ -1,5 +1,5 @@
-import type { Card, WatchEvent } from '../protocol';
-import { describeHand } from '../poker/evaluator';
+import type { Card, WatchEvent } from '../../../shared/protocol';
+import { describeHand } from '../../../shared/evaluator';
 import { isRed, rankLabel, suitGlyph } from '../scene/textures';
 import { fmt } from '../scene/tableView';
 

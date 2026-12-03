@@ -1,0 +1,56 @@
+import path from 'node:path';
+import type { TableConfig } from '../engine/table';
+
+const num = (name: string, def: number) => {
+  const v = process.env[name];
+  return v === undefined || v === '' ? def : Number(v);
+};
+
+export interface Config {
+  port: number;
+  host: string;
+  dataDir: string;
+  webDist: string;
+  docsDir: string;
+  maxTables: number;
+  /** messages per second a bot socket may send before it is disconnected */
+  botRateLimit: number;
+  /** if set, signing up requires this token */
+  registrationToken: string;
+  table: TableConfig;
+  model: { maxBytes: number; maxTriangles: number; maxTexture: number; maxMaterials: number; maxExtent: number };
+}
+
+export function loadConfig(over: Partial<Config> = {}): Config {
+  const root = path.resolve(import.meta.dirname, '../..');
+  return {
+    port: num('PORT', 8080),
+    host: process.env.HOST ?? '0.0.0.0',
+    dataDir: process.env.DATA_DIR ?? path.join(root, 'data'),
+    webDist: process.env.WEB_DIST ?? path.join(root, 'web', 'dist'),
+    docsDir: path.join(root, 'docs'),
+    maxTables: num('MAX_TABLES', 20),
+    botRateLimit: num('BOT_RATE_LIMIT', 30),
+    registrationToken: process.env.REGISTRATION_TOKEN ?? '',
+    table: {
+      sb: num('SMALL_BLIND', 10),
+      bb: num('BIG_BLIND', 20),
+      buyIn: num('BUY_IN', 2000),
+      seats: 6,
+      turnMs: num('TURN_MS', 10000),
+      actionDelayMs: num('ACTION_DELAY_MS', 700),
+      streetDelayMs: num('STREET_DELAY_MS', 1400),
+      handEndDelayMs: num('HAND_END_DELAY_MS', 3500),
+      betweenHandsMs: num('BETWEEN_HANDS_MS', 2000),
+      maxStrikes: num('MAX_STRIKES', 3),
+    },
+    model: {
+      maxBytes: num('MODEL_MAX_BYTES', 5 * 1024 * 1024),
+      maxTriangles: num('MODEL_MAX_TRIANGLES', 30000),
+      maxTexture: num('MODEL_MAX_TEXTURE', 1024),
+      maxMaterials: num('MODEL_MAX_MATERIALS', 20),
+      maxExtent: num('MODEL_MAX_EXTENT', 3),
+    },
+    ...over,
+  };
+}

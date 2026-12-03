@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import type { SeatInfo, WatchEvent, ActionKind } from '../protocol';
+import type { SeatInfo, WatchEvent, ActionKind } from '../../../shared/protocol';
 import { Character, CHAIR_SEAT_Y } from '../characters/character';
 import { Tweens, easeInOutCubic } from '../util/tween';
 import { cardBackMaterial, cardEdgeMaterial, cardFaceMaterial, dealerButtonMaterials, feltTexture, isRed, rankLabel, suitGlyph } from './textures';

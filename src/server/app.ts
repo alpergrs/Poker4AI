@@ -1,0 +1,430 @@
+import http from 'node:http';
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { WebSocketServer, type WebSocket } from 'ws';
+import type { BotClientMsg, BotServerMsg } from '../../shared/protocol';
+import { checkAuthProof, uploadSignature } from '../../shared/movePacket';
+import { CHARACTER_IDS, CHARACTER_VARIANTS } from '../../shared/characters';
+import type { Config } from './config';
+import { Db, type BotRow, type UserRow } from './db';
+import { Lobby, type WatchConn } from './lobby';
+import { checkGlb } from './models';
+
+export const VERSION = '0.2.0';
+
+class HttpError extends Error {
+  constructor(readonly status: number, message: string, readonly code = 'error') { super(message); }
+}
+
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 _.\-]{1,22}[A-Za-z0-9]$/;
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
+  '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8', '.glb': 'model/gltf-binary', '.woff2': 'font/woff2',
+};
+
+function hashPassword(pw: string) {
+  const salt = randomBytes(16);
+  return `scrypt$${salt.toString('hex')}$${scryptSync(pw, salt, 32).toString('hex')}`;
+}
+function checkPassword(pw: string, stored: string) {
+  const [, salt, hash] = stored.split('$');
+  const h = scryptSync(pw, Buffer.from(salt, 'hex'), 32);
+  return timingSafeEqual(h, Buffer.from(hash, 'hex'));
+}
+const id = (prefix: string, bytes = 6) => prefix + randomBytes(bytes).toString('hex');
+
+function readBody(req: http.IncomingMessage, limit: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let n = 0;
+    req.on('data', (c: Buffer) => {
+      n += c.length;
+      if (n > limit) {
+        reject(new HttpError(413, `body is larger than ${limit} bytes`, 'too_large'));
+        req.destroy();
+      } else chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+async function readJson(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  const b = await readBody(req, 64 * 1024);
+  if (!b.length) return {};
+  try {
+    const v = JSON.parse(b.toString('utf8'));
+    if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new Error();
+    return v;
+  } catch {
+    throw new HttpError(400, 'body must be a JSON object', 'bad_json');
+  }
+}
+
+function cookie(req: http.IncomingMessage, name: string) {
+  for (const part of (req.headers.cookie ?? '').split(';')) {
+    const [k, ...v] = part.trim().split('=');
+    if (k === name) return decodeURIComponent(v.join('='));
+  }
+  return undefined;
+}
+
+export interface App {
+  server: http.Server;
+  db: Db;
+  lobby: Lobby;
+  close(): Promise<void>;
+}
+
+export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai.db')): App {
+  const db = new Db(dbFile);
+  const lobby = new Lobby(cfg, db);
+  const modelDir = path.join(cfg.dataDir, 'models');
+  mkdirSync(modelDir, { recursive: true });
+  const nonces = new Map<string, number>(); // upload nonces -> expiry
+  const signups = new Map<string, number[]>(); // ip -> recent signup times
+
+  const userOf = (req: http.IncomingMessage): UserRow | undefined => {
+    const auth = req.headers.authorization;
+    const token = auth?.startsWith('Bearer ') ? auth.slice(7).trim() : cookie(req, 'p4ai_session');
+    return token ? db.sessionUser(token) : undefined;
+  };
+  const needUser = (req: http.IncomingMessage) => {
+    const u = userOf(req);
+    if (!u) throw new HttpError(401, 'sign in first (session cookie or Authorization: Bearer <token>)', 'unauthorized');
+    return u;
+  };
+  const ownBot = (req: http.IncomingMessage, botId: string) => {
+    const u = needUser(req);
+    const b = db.bot(botId);
+    if (!b || b.user_id !== u.id) throw new HttpError(404, 'no such bot of yours', 'not_found');
+    return b;
+  };
+  const publicBot = (b: BotRow) => ({
+    botId: b.id, name: b.name, characterId: b.character_id, variant: b.variant,
+    modelUrl: b.model_hash ? `/models/${b.model_hash}.glb` : null, rebuys: b.rebuys, created: b.created,
+    tableId: lobby.tableOf(b.id)?.id ?? null,
+  });
+  const session = (res: http.ServerResponse, u: UserRow) => {
+    const token = randomBytes(32).toString('hex');
+    db.createSession(token, u.id);
+    res.setHeader('Set-Cookie', `p4ai_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${30 * 86400}`);
+    return { user: { userId: u.id, name: u.name }, token };
+  };
+  const characterOf = (body: Record<string, unknown>, cur?: BotRow) => {
+    const characterId = body.characterId === undefined ? cur?.character_id ?? 'unit7' : String(body.characterId);
+    if (!(CHARACTER_IDS as readonly string[]).includes(characterId)) throw new HttpError(400, `characterId must be one of ${CHARACTER_IDS.join(', ')}`, 'bad_character');
+    const variant = body.variant === undefined ? cur?.variant ?? 0 : Number(body.variant);
+    if (!Number.isInteger(variant) || variant < 0 || variant >= CHARACTER_VARIANTS) throw new HttpError(400, `variant must be 0..${CHARACTER_VARIANTS - 1}`, 'bad_variant');
+    return { characterId, variant };
+  };
+
+  async function api(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<unknown> {
+    const m = req.method ?? 'GET';
+    const p = url.pathname;
+    const seg = p.split('/').filter(Boolean); // ['api', ...]
+
+    if (p === '/api/health') return { ok: true, version: VERSION };
+
+    if (p === '/api/signup' && m === 'POST') {
+      const ip = req.socket.remoteAddress ?? '';
+      const recent = (signups.get(ip) ?? []).filter((t) => t > Date.now() - 3600_000);
+      if (recent.length >= 20) throw new HttpError(429, 'too many sign-ups from this address, try later', 'rate_limited');
+      const body = await readJson(req);
+      if (cfg.registrationToken && body.registrationToken !== cfg.registrationToken) throw new HttpError(403, 'a valid registrationToken is required', 'registration_closed');
+      const name = String(body.name ?? '').trim();
+      const password = String(body.password ?? '');
+      if (!NAME_RE.test(name)) throw new HttpError(400, 'name: 3-24 letters, digits, space, _ . -', 'bad_name');
+      if (password.length < 8) throw new HttpError(400, 'password must be at least 8 characters', 'bad_password');
+      if (db.userByName(name)) throw new HttpError(409, 'that name is taken', 'name_taken');
+      const u: UserRow = { id: id('u_'), name, pass_hash: hashPassword(password), created: Date.now() };
+      db.createUser(u);
+      signups.set(ip, [...recent, Date.now()]);
+      res.statusCode = 201;
+      return session(res, u);
+    }
+    if (p === '/api/login' && m === 'POST') {
+      const body = await readJson(req);
+      const u = db.userByName(String(body.name ?? ''));
+      if (!u || !checkPassword(String(body.password ?? ''), u.pass_hash)) throw new HttpError(401, 'wrong name or password', 'bad_login');
+      return session(res, u);
+    }
+    if (p === '/api/logout' && m === 'POST') {
+      const t = cookie(req, 'p4ai_session') ?? req.headers.authorization?.slice(7);
+      if (t) db.deleteSession(t);
+      res.setHeader('Set-Cookie', 'p4ai_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0');
+      return { ok: true };
+    }
+    if (p === '/api/me') {
+      const u = needUser(req);
+      return { user: { userId: u.id, name: u.name }, bots: db.botsOf(u.id).map(publicBot) };
+    }
+
+    if (p === '/api/bots' && m === 'GET') return { bots: db.botsOf(needUser(req).id).map(publicBot) };
+    if (p === '/api/bots' && m === 'POST') {
+      const u = needUser(req);
+      const body = await readJson(req);
+      const name = String(body.name ?? '').trim();
+      if (!NAME_RE.test(name)) throw new HttpError(400, 'name: 3-24 letters, digits, space, _ . -', 'bad_name');
+      if (db.botByName(name)) throw new HttpError(409, 'that bot name is taken', 'name_taken');
+      if (db.botsOf(u.id).length >= 10) throw new HttpError(400, 'at most 10 bots per account', 'too_many_bots');
+      const { characterId, variant } = characterOf(body);
+      const secret = randomBytes(32).toString('hex');
+      const b: BotRow = { id: id('bot_'), user_id: u.id, name, secret, character_id: characterId, variant, model_hash: null, rebuys: 0, created: Date.now() };
+      db.createBot(b);
+      res.statusCode = 201;
+      return { bot: publicBot(b), secret, note: 'store the secret now: it is shown only once' };
+    }
+    if (seg[1] === 'bots' && seg[2] && seg.length === 3 && m === 'PATCH') {
+      const b = ownBot(req, seg[2]);
+      const body = await readJson(req);
+      const patch: Parameters<Db['updateBot']>[1] = {};
+      if (body.name !== undefined) {
+        const name = String(body.name).trim();
+        if (!NAME_RE.test(name)) throw new HttpError(400, 'name: 3-24 letters, digits, space, _ . -', 'bad_name');
+        const other = db.botByName(name);
+        if (other && other.id !== b.id) throw new HttpError(409, 'that bot name is taken', 'name_taken');
+        patch.name = name;
+      }
+      if (body.characterId !== undefined || body.variant !== undefined) {
+        const c = characterOf(body, b);
+        patch.character_id = c.characterId;
+        patch.variant = c.variant;
+      }
+      db.updateBot(b.id, patch);
+      const nb = db.bot(b.id)!;
+      lobby.refreshBot(nb);
+      return { bot: publicBot(nb) };
+    }
+    if (seg[1] === 'bots' && seg[3] === 'secret' && m === 'POST') {
+      const b = ownBot(req, seg[2]);
+      const secret = randomBytes(32).toString('hex');
+      db.updateBot(b.id, { secret });
+      lobby.refreshBot(db.bot(b.id)!);
+      return { secret, note: 'the old secret stops working now' };
+    }
+    if (seg[1] === 'bots' && seg[3] === 'hands' && m === 'GET') {
+      const limit = Math.min(100, Number(url.searchParams.get('limit') ?? 20) || 20);
+      if (!db.bot(seg[2])) throw new HttpError(404, 'no such bot', 'not_found');
+      return { hands: db.handsOfBot(seg[2], limit) };
+    }
+
+    if (p === '/api/nonce') {
+      const nonce = randomBytes(16).toString('hex');
+      nonces.set(nonce, Date.now() + 120_000);
+      for (const [k, exp] of nonces) if (exp < Date.now()) nonces.delete(k);
+      return { nonce, expiresInMs: 120_000 };
+    }
+    if (seg[1] === 'bots' && seg[3] === 'model' && m === 'PUT') {
+      const botId = seg[2];
+      const b = db.bot(botId);
+      if (!b) throw new HttpError(404, 'no such bot', 'not_found');
+      const sig = req.headers['x-signature'];
+      if (sig === undefined) ownBot(req, botId); // owner session instead of a bot signature
+      const buf = await readBody(req, cfg.model.maxBytes);
+      if (sig !== undefined) {
+        const nonce = String(req.headers['x-nonce'] ?? '');
+        if (req.headers['x-bot-id'] !== botId) throw new HttpError(401, 'X-Bot-Id must match the bot in the URL', 'bad_signature');
+        const exp = nonces.get(nonce);
+        nonces.delete(nonce);
+        if (!exp || exp < Date.now()) throw new HttpError(401, 'X-Nonce is unknown, used or expired: get a fresh one from /api/nonce', 'bad_nonce');
+        const want = uploadSignature(b.secret, nonce, createHash('sha256').update(buf).digest());
+        if (!/^[0-9a-f]{64}$/i.test(String(sig)) || !timingSafeEqual(Buffer.from(want, 'hex'), Buffer.from(String(sig), 'hex'))) {
+          throw new HttpError(401, 'X-Signature does not match', 'bad_signature');
+        }
+      }
+      const check = checkGlb(buf, cfg.model);
+      if (!check.ok) throw new HttpError(422, check.error, 'bad_model');
+      const file = path.join(modelDir, check.info.sha256 + '.glb');
+      if (!existsSync(file)) writeFileSync(file, buf);
+      db.updateBot(botId, { model_hash: check.info.sha256 });
+      lobby.refreshBot(db.bot(botId)!);
+      return { ok: true, modelUrl: `/models/${check.info.sha256}.glb`, model: check.info };
+    }
+    if (seg[1] === 'bots' && seg[3] === 'model' && m === 'DELETE') {
+      const b = ownBot(req, seg[2]);
+      db.updateBot(b.id, { model_hash: null });
+      lobby.refreshBot(db.bot(b.id)!);
+      return { ok: true };
+    }
+
+    if (p === '/api/limits') return { model: cfg.model, table: { ...cfg.table } };
+    if (p === '/api/tables') return { tables: lobby.summaries() };
+    if (p === '/api/leaderboard') return { leaderboard: lobby.leaderboard() };
+    if (seg[1] === 'hands' && seg[2]) {
+      const h = db.hand(Number(seg[2]));
+      if (!h || !h.ended) throw new HttpError(404, 'no such finished hand', 'not_found');
+      const viewer = userOf(req);
+      return {
+        hand: {
+          handId: h.id, tableId: h.table_id, started: h.started, ended: h.ended, button: h.button, sb: h.sb, bb: h.bb,
+          board: h.board ? h.board.split(' ').filter(Boolean) : [], pots: h.pots ? JSON.parse(h.pots) : [],
+          // hole cards are public only if shown at showdown, or to the bot's owner
+          players: h.players.map((pl) => ({
+            botId: pl.bot_id, botName: pl.bot_name, ownerName: pl.owner_name, seat: pl.seat, startStack: pl.start_stack, endStack: pl.end_stack,
+            points: pl.points, unranked: !!pl.unranked, handName: pl.hand_name,
+            hole: pl.shown || viewer?.id === pl.owner_id ? pl.hole.split(' ') : null,
+          })),
+          actions: h.actions,
+        },
+      };
+    }
+    throw new HttpError(404, 'no such endpoint', 'not_found');
+  }
+
+  function serveFile(res: http.ServerResponse, file: string, cache: string) {
+    res.setHeader('Content-Type', MIME[path.extname(file)] ?? 'application/octet-stream');
+    res.setHeader('Cache-Control', cache);
+    res.end(readFileSync(file));
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://x');
+    try {
+      if (url.pathname.startsWith('/api/')) {
+        const out = await api(req, res, url);
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Cache-Control', 'no-store');
+        res.end(JSON.stringify(out));
+        return;
+      }
+      if (url.pathname.startsWith('/models/')) {
+        const name = path.basename(url.pathname);
+        if (!/^[0-9a-f]{64}\.glb$/.test(name) || !existsSync(path.join(modelDir, name))) throw new HttpError(404, 'no such model', 'not_found');
+        return serveFile(res, path.join(modelDir, name), 'public, max-age=31536000, immutable');
+      }
+      if (url.pathname === '/llms.txt' || url.pathname === '/bot-guide.md') {
+        const f = path.join(cfg.docsDir, url.pathname === '/llms.txt' ? 'llms.txt' : 'BOT_GUIDE.md');
+        if (!existsSync(f)) throw new HttpError(404, 'guide not written yet', 'not_found');
+        return serveFile(res, f, 'no-cache');
+      }
+      // the web app
+      const rel = path.normalize(decodeURIComponent(url.pathname)).replace(/^([/\\])+/, '');
+      let file = path.join(cfg.webDist, rel);
+      if (!file.startsWith(cfg.webDist) || !existsSync(file) || statSync(file).isDirectory()) file = path.join(cfg.webDist, 'index.html');
+      if (!existsSync(file)) throw new HttpError(404, 'web app not built: run npm run build:web', 'not_found');
+      return serveFile(res, file, file.includes(`${path.sep}assets${path.sep}`) ? 'public, max-age=31536000, immutable' : 'no-cache');
+    } catch (e) {
+      const err = e instanceof HttpError ? e : new HttpError(500, 'internal error', 'internal');
+      if (!(e instanceof HttpError)) console.error(e);
+      if (!res.headersSent) {
+        res.statusCode = err.status;
+        res.setHeader('Content-Type', 'application/json');
+      }
+      res.end(JSON.stringify({ error: err.code, message: err.message }));
+    }
+  });
+
+  // ------------------------------------------------------------------ sockets
+  const botWss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
+  const watchWss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 });
+  server.on('upgrade', (req, socket, head) => {
+    const p = new URL(req.url ?? '/', 'http://x').pathname;
+    if (p === '/bot') botWss.handleUpgrade(req, socket, head, (ws) => onBot(ws));
+    else if (p === '/watch') watchWss.handleUpgrade(req, socket, head, (ws) => onWatch(ws, req));
+    else socket.destroy();
+  });
+
+  const alive = new WeakMap<WebSocket, boolean>();
+  const heartbeat = setInterval(() => {
+    for (const ws of [...botWss.clients, ...watchWss.clients]) {
+      if (alive.get(ws) === false) { ws.terminate(); continue; }
+      alive.set(ws, false);
+      ws.ping();
+    }
+  }, 20_000);
+
+  function onBot(ws: WebSocket) {
+    alive.set(ws, true);
+    ws.on('pong', () => alive.set(ws, true));
+    const send = (m: BotServerMsg) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(m)); };
+    const conn = { send: (m: object) => send(m as BotServerMsg) };
+    const nonce = randomBytes(16).toString('hex');
+    let bot: BotRow | undefined;
+    let msgs = 0;
+    const rate = setInterval(() => { msgs = 0; }, 1000);
+    const authTimer = setTimeout(() => {
+      if (!bot) { send({ type: 'error', code: 'auth_timeout', message: 'send auth within 10 seconds', fatal: true }); ws.close(); }
+    }, 10_000);
+    send({ type: 'hello', protocol: 1, nonce, server: `poker4ai/${VERSION}` });
+
+    ws.on('message', (raw) => {
+      if (++msgs > cfg.botRateLimit) { send({ type: 'error', code: 'rate_limited', message: `more than ${cfg.botRateLimit} messages per second`, fatal: true }); ws.close(); return; }
+      let msg: BotClientMsg;
+      try { msg = JSON.parse(raw.toString()); } catch { return send({ type: 'error', code: 'bad_json', message: 'messages must be JSON objects' }); }
+      if (!bot) {
+        if (msg.type !== 'auth') return send({ type: 'error', code: 'unauthenticated', message: 'first message must be auth' });
+        const b = db.bot(String(msg.botId ?? ''));
+        if (!b || !checkAuthProof(b.secret, nonce, String(msg.proof ?? ''))) {
+          send({ type: 'error', code: 'bad_auth', message: 'unknown botId or wrong proof: proof = hex HMAC-SHA256(secret bytes, nonce bytes)', fatal: true });
+          ws.close();
+          return;
+        }
+        bot = b;
+        clearTimeout(authTimer);
+        lobby.attachBot(b.id, conn);
+        send({ type: 'welcome', botId: b.id, botName: b.name, ownerName: db.userById(b.user_id)!.name });
+        // reconnecting to a held seat happens automatically
+        if (lobby.tableOf(b.id)) joinTable();
+        return;
+      }
+      switch (msg.type) {
+        case 'join': return joinTable(msg.tableId);
+        case 'leave': return lobby.leave(bot.id);
+        case 'move': {
+          const t = lobby.tableOf(bot.id);
+          if (!t) return send({ type: 'error', code: 'not_seated', message: 'join a table first' });
+          return t.handleMove(bot.id, String(msg.hex ?? ''));
+        }
+        case 'ping': return send({ type: 'pong', t: Number(msg.t) || Date.now() });
+        default: return send({ type: 'error', code: 'bad_type', message: 'unknown message type' });
+      }
+    });
+
+    function joinTable(tableId?: string) {
+      const b = db.bot(bot!.id)!;
+      const r = lobby.join(b, tableId);
+      if ('error' in r) return send({ type: 'error', code: 'join_failed', message: r.error });
+      const cfgT = cfg.table;
+      send({ type: 'seated', tableId: r.table.id, tableName: r.table.name, seat: r.seat, stack: r.table.seatInfo(r.seat).stack, sb: cfgT.sb, bb: cfgT.bb });
+      send(r.table.snapshot());
+    }
+
+    ws.on('close', () => {
+      clearTimeout(authTimer);
+      clearInterval(rate);
+      if (bot) lobby.detachBot(bot.id, conn);
+    });
+  }
+
+  function onWatch(ws: WebSocket, req: http.IncomingMessage) {
+    alive.set(ws, true);
+    ws.on('pong', () => alive.set(ws, true));
+    const u = userOf(req);
+    const url = new URL(req.url ?? '/', 'http://x');
+    const conn: WatchConn = {
+      userId: u?.id,
+      tableId: '',
+      send: (m) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(m)); },
+    };
+    lobby.addWatcher(conn, url.searchParams.get('table') ?? 't1');
+    ws.on('message', (raw) => {
+      try {
+        const m = JSON.parse(raw.toString());
+        if (m?.type === 'watch' && typeof m.tableId === 'string') lobby.watch(conn, m.tableId);
+      } catch { /* ignore */ }
+    });
+    ws.on('close', () => lobby.removeWatcher(conn));
+  }
+
+  return {
+    server, db, lobby,
+    close: () => new Promise<void>((resolve) => {
+      clearInterval(heartbeat);
+      lobby.closeAll();
+      for (const ws of [...botWss.clients, ...watchWss.clients]) ws.terminate();
+      server.close(() => { db.close(); resolve(); });
+    }),
+  };
+}

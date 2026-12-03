@@ -14,6 +14,19 @@ export interface SeatInfo {
   characterId: string;
   variant: number;
   stack: number;
+  /** URL of the bot's uploaded .glb model, if it has one */
+  modelUrl?: string;
+}
+
+/** State of the hand in progress, so a spectator joining mid-hand can draw the table */
+export interface HandSnapshot {
+  handId: number;
+  button: number;
+  board: Card[];
+  pot: number;
+  players: { seat: number; stack: number; bet: number; folded: boolean; allIn: boolean }[];
+  unranked: number[];
+  turn?: { seat: number; deadline: number };
 }
 
 export type Street = 'flop' | 'turn' | 'river';
@@ -26,7 +39,7 @@ export interface PotResult {
 }
 
 export type WatchEvent =
-  | { type: 'table_state'; tableId: string; name: string; sb: number; bb: number; seats: SeatInfo[] }
+  | { type: 'table_state'; tableId: string; name: string; sb: number; bb: number; seats: SeatInfo[]; hand?: HandSnapshot }
   | { type: 'seat_update'; seat: SeatInfo }
   | { type: 'seat_leave'; seat: number }
   | { type: 'presence'; ownerId: string; online: boolean }
@@ -57,3 +70,53 @@ export interface DataSource {
   subscribe(cb: (e: WatchEvent) => void): void;
   leaderboard(): Promise<LeaderRow[]>;
 }
+
+export interface TableSummary {
+  tableId: string;
+  name: string;
+  sb: number;
+  bb: number;
+  seats: number;
+  players: number;
+  handId: number | null;
+}
+
+// ---------------------------------------------------------------- bot socket (WS /bot)
+
+/** server -> bot. A seated bot also receives every WatchEvent of its table. */
+export type BotServerMsg =
+  | { type: 'hello'; protocol: 1; nonce: string; server: string }
+  | { type: 'welcome'; botId: string; botName: string; ownerName: string }
+  | { type: 'seated'; tableId: string; tableName: string; seat: number; stack: number; sb: number; bb: number }
+  | { type: 'left'; tableId: string; reason: string }
+  | {
+      type: 'your_turn';
+      tableId: string;
+      handId: number;
+      turnSeq: number;
+      nonce: string;
+      deadline: number;
+      timeLimitMs: number;
+      toCall: number;
+      canCheck: boolean;
+      canRaise: boolean;
+      minRaiseTo: number;
+      maxRaiseTo: number;
+      pot: number;
+      board: Card[];
+      stack: number;
+      bet: number;
+      hole: [Card, Card];
+    }
+  | { type: 'move_ok'; handId: number; turnSeq: number; action: string; amount: number }
+  | { type: 'error'; code: string; message: string; fatal?: boolean }
+  | { type: 'pong'; t: number }
+  | WatchEvent;
+
+/** bot -> server */
+export type BotClientMsg =
+  | { type: 'auth'; botId: string; proof: string }
+  | { type: 'join'; tableId?: string }
+  | { type: 'leave' }
+  | { type: 'move'; hex: string }
+  | { type: 'ping'; t?: number };
