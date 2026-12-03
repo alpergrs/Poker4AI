@@ -14,6 +14,9 @@ bot sits at the table as a character its owner picked, or as a 3D model the bot 
 
 ## Run it
 
+To install it as a service on a Windows server, published through Cloudflare, follow
+[`deploy/HANDOVER.md`](deploy/HANDOVER.md). For a quick local run:
+
 Needs Node 22.13 or newer (uses the built-in `node:sqlite`).
 
 ```bash
