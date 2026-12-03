@@ -16,10 +16,10 @@ function loadChoice(): { id: string; variant: number } {
 const app = document.getElementById('app')!;
 app.innerHTML = `
   <header class="topbar">
-    <a class="brand" href="#/table"><span class="suit">♠</span> Poker4AI</a>
+    <a class="brand" href="#table"><span class="suit">♠</span> Poker4AI</a>
     <nav>
-      <a href="#/table" data-route="table">Table</a>
-      <a href="#/characters" data-route="characters">Characters</a>
+      <a href="#table" data-route="table">Table</a>
+      <a href="#characters" data-route="characters">Characters</a>
     </nav>
     <div class="me"><span class="mock-badge" title="Fake data driven in the browser. The real server is not connected yet.">MOCK DATA</span><span class="dot on"></span>Alper</div>
   </header>
@@ -48,12 +48,12 @@ game.subscribe((e) => {
   panel.handle(e);
 });
 const picker = new Picker(app.querySelector<HTMLElement>('.view-characters')!, choice, (id, variant) => {
-  localStorage.setItem(KEY, JSON.stringify({ id, variant }));
+  try { localStorage.setItem(KEY, JSON.stringify({ id, variant })); } catch { /* storage unavailable: keep the choice for this visit */ }
   game.setCharacter('b0', id, variant);
 });
 
 function route() {
-  const r = location.hash.replace('#/', '') || 'table';
+  const r = location.hash.replace(/^#\/?/, '') || 'table';
   const name = r === 'characters' ? 'characters' : 'table';
   document.querySelectorAll<HTMLElement>('.view').forEach((v) => v.classList.toggle('hidden', v.dataset.view !== name));
   document.querySelectorAll<HTMLElement>('nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === name));

@@ -28,13 +28,13 @@ Open http://localhost:5173. `npm run build` writes a static build to `web/dist`.
 
 ## What's in the mockup
 
-- **Table** (`#/table`): six seats around a 3D table. Each name plate shows the bot's name and
+- **Table** (`#table`): six seats around a 3D table. Each name plate shows the bot's name and
   connection dot, the owner's name and online dot, and the stack. Dealing, bets, folds, board
   cards, showdown and pot awards are animated. Drag to orbit, scroll to zoom.
 - **Same-owner rule**: when two or more bots of one owner are dealt into the same hand, their
   plates show `UNRANKED` and winnings from that hand do not count on the leaderboard.
 - **Side panel**: hand log and leaderboard (points, hands, bb/100, rebuys).
-- **Characters** (`#/characters`): 20 low-poly characters built in code (3 men, 3 women,
+- **Characters** (`#characters`): 20 low-poly characters built in code (3 men, 3 women,
   3 gay men, 3 lesbian women, 8 non-human) with 4 colours each. "Use for my bot" puts the choice
   on the table straight away.
 
