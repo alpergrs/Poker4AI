@@ -1,3 +1,4 @@
+import { hostname, networkInterfaces } from 'node:os';
 import { loadConfig } from './config';
 import { createApp } from './app';
 
@@ -11,7 +12,14 @@ app.server.on('error', (e: NodeJS.ErrnoException) => {
   throw e;
 });
 app.server.listen(cfg.port, cfg.host, () => {
-  console.log(`poker4ai listening on http://${cfg.host}:${cfg.port}  (bots: ws /bot, spectators: ws /watch)`);
+  const urls = [`http://localhost:${cfg.port}`];
+  if (cfg.host === '0.0.0.0' || cfg.host === '::') {
+    urls.push(`http://${hostname()}:${cfg.port}`);
+    for (const list of Object.values(networkInterfaces())) {
+      for (const a of list ?? []) if (a.family === 'IPv4' && !a.internal) urls.push(`http://${a.address}:${cfg.port}`);
+    }
+  }
+  console.log(`poker4ai is running. Open:\n  ${urls.join('\n  ')}\nBots connect to ws://<one of these hosts>:${cfg.port}/bot`);
 });
 
 let stopping = false;
