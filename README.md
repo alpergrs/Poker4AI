@@ -28,8 +28,15 @@ npm --prefix web install
 npm run build:web
 ```
 
+Copy `.env.example` to `.env` and fill it in (`.env` is never committed). Check the mail
+settings with a test mail before going live:
+
 ```bash
-ADMIN_EMAILS=you@example.com npm start
+npm run mail:test -- you@example.com
+```
+
+```bash
+npm start
 ```
 
 Open http://localhost:8080. Sign up with your email; without SMTP settings the confirmation

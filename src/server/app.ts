@@ -105,14 +105,14 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
     if (!u.is_admin) throw new HttpError(403, 'admins only', 'forbidden');
     return u;
   };
-  const sendVerification = async (u: UserRow) => {
+  const sendVerification = async (u: UserRow): Promise<boolean> => {
     const token = randomBytes(24).toString('hex');
     db.updateUser(u.id, { verify_token: token, verify_expires: Date.now() + VERIFY_TTL });
-    await mailer.send({
+    return mailer.send({
       to: u.email,
       subject: 'Confirm your Poker4AI account',
       text: `Hi ${u.name},\n\nconfirm your email to start using Poker4AI:\n${cfg.publicUrl}/api/verify?token=${token}\n\nThe link works for 48 hours. If you did not sign up, ignore this mail.`,
-    });
+    }).then(() => true, (e) => { console.error(`mail to ${u.email} failed: ${(e as Error).message}`); return false; });
   };
   const ownBot = (req: http.IncomingMessage, botId: string) => {
     const u = needUser(req);
@@ -167,9 +167,13 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
       };
       db.createUser(u);
       signups.set(ip, [...recent, Date.now()]);
-      await sendVerification(u);
+      const sent = await sendVerification(u);
       res.statusCode = 201;
-      return { ok: true, message: `We sent a confirmation link to ${email}. Open it to finish signing up.` };
+      return {
+        ok: true,
+        message: sent ? `We sent a confirmation link to ${email}. Open it to finish signing up.`
+          : 'Your account is made, but the confirmation mail could not be sent just now. Try "Send the link again" in a minute.',
+      };
     }
     if (p === '/api/verify' && m === 'GET') {
       const u = db.userByVerifyToken(String(url.searchParams.get('token') ?? ''));

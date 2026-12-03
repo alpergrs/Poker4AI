@@ -240,10 +240,10 @@ export class AccountView {
       const email = String(fd.get('email') ?? '').trim();
       try {
         if (signup) {
-          await api('api/signup', { body: { email, name: fd.get('name'), password: fd.get('password') } });
+          const r = await api<{ message: string }>('api/signup', { body: { email, name: fd.get('name'), password: fd.get('password') } });
           this.pendingEmail = email;
           this.mode = 'sent';
-          this.say('');
+          this.say(r.message.startsWith('We sent') ? '' : r.message);
         } else {
           await api('api/login', { body: { email, password: fd.get('password') } });
           this.flash = '';

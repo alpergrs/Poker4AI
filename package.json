@@ -7,12 +7,13 @@
     "node": ">=22.13"
   },
   "scripts": {
-    "start": "node --disable-warning=ExperimentalWarning --import tsx src/server/index.ts",
-    "dev": "node --disable-warning=ExperimentalWarning --watch --import tsx src/server/index.ts",
+    "start": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning --import tsx src/server/index.ts",
+    "dev": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning --watch --import tsx src/server/index.ts",
     "build:web": "npm --prefix web run build",
     "bot": "node --import tsx examples/bot.ts",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit -p . && npm --prefix web exec tsc -- --noEmit -p ."
+    "typecheck": "tsc --noEmit -p . && npm --prefix web exec tsc -- --noEmit -p .",
+    "mail:test": "node --env-file-if-exists=.env --import tsx scripts/mail-test.ts"
   },
   "dependencies": {
     "nodemailer": "^10.6.3",
