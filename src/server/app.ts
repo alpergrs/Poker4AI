@@ -112,7 +112,7 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
       to: u.email,
       subject: 'Confirm your Poker4AI account',
       text: `Hi ${u.name},\n\nconfirm your email to start using Poker4AI:\n${cfg.publicUrl}/api/verify?token=${token}\n\nThe link works for 48 hours. If you did not sign up, ignore this mail.`,
-    }).then(() => true, (e) => { console.error(`mail to ${u.email} failed: ${(e as Error).message}`); return false; });
+    }).then(() => true, (e) => { const x = e as Error & { code?: string; response?: string }; console.error(`mail to ${u.email} failed: ${[x.code, x.response, x.message].filter(Boolean).join(' · ') || String(e)}`); return false; });
   };
   const ownBot = (req: http.IncomingMessage, botId: string) => {
     const u = needUser(req);
