@@ -68,6 +68,9 @@ export class TableView {
   private potLabel: HTMLDivElement;
   /** the last move at the table, big on the right: "BluffGPT / RAISE 120" */
   private lastAction: HTMLDivElement;
+  /** everybody's shown cards from the last showdown, under the last move; kept until the next hand's first move */
+  private showdown: HTMLDivElement;
+  private showdownHand = 0;
   private board: THREE.Mesh[] = [];
   private potPile?: THREE.Group;
   private potAmount = 0;
@@ -93,10 +96,16 @@ export class TableView {
     this.potLabel = document.createElement('div');
     this.potLabel.className = 'pot-label hidden';
     this.labels.appendChild(this.potLabel);
+    const side = document.createElement('div');
+    side.className = 'side-info';
+    container.appendChild(side);
     this.lastAction = document.createElement('div');
     this.lastAction.className = 'last-action hidden';
     this.lastAction.innerHTML = '<div class="la-bot"></div><div class="la-text"></div>';
-    container.appendChild(this.lastAction);
+    side.appendChild(this.lastAction);
+    this.showdown = document.createElement('div');
+    this.showdown.className = 'showdown hidden';
+    side.appendChild(this.showdown);
 
     this.camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
     this.camera.position.set(0, 4.9, 6.6);
@@ -344,6 +353,38 @@ export class TableView {
     el.classList.add('pop');
   }
 
+  private showShowdown(ev: Extract<WatchEvent, { type: 'showdown' }>) {
+    this.showdownHand = ev.handId;
+    const esc = (t: string) => t.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+    this.showdown.innerHTML = `<div class="sd-title">Showdown · hand #${ev.handId}</div>` + ev.reveals.map((r) => {
+      const name = this.seats[r.seat]?.info?.botName ?? `Seat ${r.seat + 1}`;
+      return `<div class="sd-row" data-seat="${r.seat}">
+        <div class="sd-top"><span class="sd-name">${esc(name)}</span><span class="sd-cards">${r.cards.map(cardHtml).join('')}</span></div>
+        <div class="sd-hand">${esc(r.handName)}<span class="sd-won"></span></div></div>`;
+    }).join('');
+    this.showdown.classList.remove('hidden', 'pop');
+    void this.showdown.offsetWidth;
+    this.showdown.classList.add('pop');
+  }
+
+  /** winners of the showdown get marked once the pots are paid */
+  private markShowdownWinners(ev: Extract<WatchEvent, { type: 'hand_end' }>) {
+    if (ev.handId !== this.showdownHand) return;
+    const won = new Map<number, number>();
+    for (const p of ev.pots) for (const w of p.winners) won.set(w.seat, (won.get(w.seat) ?? 0) + w.amount);
+    for (const [seat, amount] of won) {
+      const row = this.showdown.querySelector<HTMLElement>(`.sd-row[data-seat="${seat}"]`);
+      if (!row) continue;
+      row.classList.add('won');
+      row.querySelector('.sd-won')!.textContent = ` · wins ${fmt(amount)}`;
+    }
+  }
+
+  private hideShowdown() {
+    this.showdown.classList.add('hidden');
+    this.showdownHand = 0;
+  }
+
   // ------------------------------------------------------------ chips & cards
   private setBetPile(sv: SeatView, amount: number, from?: THREE.Vector3) {
     if (sv.betPile) this.scene.remove(sv.betPile);
@@ -450,6 +491,7 @@ export class TableView {
         this.clearTable();
         this.handId = 0;
         this.lastAction.classList.add('hidden');
+        this.hideShowdown();
         if (ev.hand) this.applySnapshot(ev.hand);
         break;
       }
@@ -487,8 +529,12 @@ export class TableView {
           sv.cards.forEach((m, j) => void this.flip(m, r.cards[j], i * 0.25 + j * 0.08));
           sv.el.cards.innerHTML = r.cards.map(cardHtml).join(' ') + `<div class="sl-hand">${r.handName}</div>`;
         });
+        this.showShowdown(ev);
         break;
-      case 'hand_end': void this.onHandEnd(ev); break;
+      case 'hand_end':
+        this.markShowdownWinners(ev);
+        void this.onHandEnd(ev);
+        break;
       case 'rebuy': {
         const sv = this.seats[ev.seat];
         if (sv.info) { sv.info.stack = ev.stack; this.refreshSeat(sv); }
@@ -584,6 +630,8 @@ export class TableView {
   }
 
   private onAction(ev: Extract<WatchEvent, { type: 'action' }>) {
+    // the last showdown stays up until the next hand's first real move (blinds do not count)
+    if (this.showdownHand && ev.handId !== this.showdownHand && !ev.action.startsWith('post')) this.hideShowdown();
     const sv = this.seats[ev.seat];
     sv.turnDeadline = 0;
     sv.label.classList.remove('turn');
