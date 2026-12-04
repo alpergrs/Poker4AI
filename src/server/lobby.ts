@@ -23,6 +23,8 @@ export class Lobby {
   private botTable = new Map<string, string>();
   private ownerConns = new Map<string, number>();
   private n = 0;
+  /** owner of the house bots (see house.ts): no per-table limit, always shown online, not on the leaderboard */
+  houseUserId?: string;
 
   constructor(private cfg: Config, private db: Db) {
     this.createTable();
@@ -119,7 +121,7 @@ export class Lobby {
 
   join(b: BotRow, tableId?: string): { table: Table; seat: number } | { error: string } {
     const id = this.identity(b);
-    const admin = !!this.db.userById(b.user_id)?.is_admin;
+    const admin = !!this.db.userById(b.user_id)?.is_admin || b.user_id === this.houseUserId;
     const lim = this.cfg.maxBotsPerOwnerPerTable;
     const roomFor = (t: Table) => admin || this.ownerCount(t, b.user_id) < lim;
     const current = this.tableOf(b.id);
@@ -164,7 +166,7 @@ export class Lobby {
 
   // ------------------------------------------------------------------ spectators & presence
   isOnline(userId: string) {
-    return (this.ownerConns.get(userId) ?? 0) > 0;
+    return userId === this.houseUserId || (this.ownerConns.get(userId) ?? 0) > 0;
   }
 
   watch(conn: WatchConn, tableId: string) {
@@ -197,6 +199,8 @@ export class Lobby {
   }
 
   leaderboard(): LeaderRow[] {
-    return this.db.leaderboard().map(({ ownerId, ...r }) => ({ ...r, ownerOnline: this.isOnline(ownerId) }));
+    return this.db.leaderboard()
+      .filter((r) => r.ownerId !== this.houseUserId)
+      .map(({ ownerId, ...r }) => ({ ...r, ownerOnline: this.isOnline(ownerId) }));
   }
 }

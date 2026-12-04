@@ -11,6 +11,7 @@ import { Db, type BotRow, type UserRow } from './db';
 import { Lobby, type WatchConn } from './lobby';
 import { checkGlb } from './models';
 import { createMailer, type Mailer } from './mailer';
+import { House } from './house';
 
 export const VERSION = '0.2.0';
 
@@ -76,6 +77,7 @@ export interface App {
   db: Db;
   lobby: Lobby;
   mailer: Mailer;
+  house: House;
   close(): Promise<void>;
 }
 
@@ -85,6 +87,7 @@ const VERIFY_TTL = 48 * 3600_000;
 export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai.db'), mailer: Mailer = createMailer()): App {
   const db = new Db(dbFile);
   const lobby = new Lobby(cfg, db);
+  const house = new House(cfg, db, lobby);
   const modelDir = path.join(cfg.dataDir, 'models');
   mkdirSync(modelDir, { recursive: true });
   const nonces = new Map<string, number>(); // upload nonces -> expiry
@@ -511,9 +514,10 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
   }
 
   return {
-    server, db, lobby, mailer,
+    server, db, lobby, mailer, house,
     close: () => new Promise<void>((resolve) => {
       clearInterval(heartbeat);
+      house.close();
       lobby.closeAll();
       for (const ws of [...botWss.clients, ...watchWss.clients]) ws.terminate();
       server.close(() => { db.close(); resolve(); });

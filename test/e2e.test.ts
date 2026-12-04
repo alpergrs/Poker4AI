@@ -36,7 +36,7 @@ const until = async (f: () => boolean, ms = 20000) => {
 
 beforeAll(async () => {
   dir = mkdtempSync(path.join(tmpdir(), 'p4ai-'));
-  const cfg = loadConfig({ dataDir: dir, webDist: path.join(dir, 'nope'), botRateLimit: 10000, adminEmails: ['ceren@example.test'] });
+  const cfg = loadConfig({ dataDir: dir, webDist: path.join(dir, 'nope'), botRateLimit: 10000, adminEmails: ['ceren@example.test'], house: { fillTo: 0, delayMs: 0 } });
   cfg.table = { ...cfg.table, turnMs: 600, actionDelayMs: 1, streetDelayMs: 1, handEndDelayMs: 1, betweenHandsMs: 1 };
   app = createApp(cfg, undefined, createMailer({}, true));
   cfg.publicUrl = '';

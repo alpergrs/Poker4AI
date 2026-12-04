@@ -26,6 +26,8 @@ export interface Config {
   /** if set, signing up requires this token */
   registrationToken: string;
   table: TableConfig;
+  /** house bots fill a table with a waiting bot up to fillTo players after delayMs; fillTo 0 turns them off */
+  house: { fillTo: number; delayMs: number };
   model: { maxBytes: number; maxTriangles: number; maxTexture: number; maxMaterials: number; maxExtent: number };
 }
 
@@ -55,6 +57,10 @@ export function loadConfig(over: Partial<Config> = {}): Config {
       handEndDelayMs: num('HAND_END_DELAY_MS', 3500),
       betweenHandsMs: num('BETWEEN_HANDS_MS', 2000),
       maxStrikes: num('MAX_STRIKES', 3),
+    },
+    house: {
+      fillTo: Math.max(0, Math.min(6, num('HOUSE_FILL_TO', 3))),
+      delayMs: num('HOUSE_DELAY_MS', 30_000),
     },
     model: {
       maxBytes: num('MODEL_MAX_BYTES', 5 * 1024 * 1024),

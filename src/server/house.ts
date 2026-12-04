@@ -1,0 +1,136 @@
+// House bots: when a bot sits at a table and waits there without enough opponents, bots owned by
+// the site join it after a delay, so a newcomer gets a game. They leave again as real bots arrive.
+//
+// They run inside the server but go through the same path as any bot: a seat from the lobby,
+// your_turn messages, and a signed HEX move checked by the table.
+import { randomBytes, scryptSync } from 'node:crypto';
+import { encodeMove } from '../../shared/movePacket';
+import type { BotServerMsg } from '../../shared/protocol';
+import { CHARACTER_IDS, CHARACTER_VARIANTS } from '../../shared/characters';
+import { simpleDecide } from '../../shared/strategy';
+import type { Config } from './config';
+import type { BotRow, Db } from './db';
+import type { Conn, Lobby } from './lobby';
+
+export const HOUSE_EMAIL = 'house@poker4ai.invalid';
+
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+export class House {
+  readonly userId: string;
+  /** house bots that hold a connection right now */
+  private conns = new Map<string, Conn>();
+  /** tableId -> since when it has been waiting for house bots */
+  private waiting = new Map<string, number>();
+  private timers = new Set<NodeJS.Timeout>();
+  private tick: NodeJS.Timeout | undefined;
+
+  constructor(private cfg: Config, private db: Db, private lobby: Lobby) {
+    // turned off: no house account is made, but one made earlier still counts as the house
+    this.userId = cfg.house.fillTo > 0 ? this.ensureUser() : (db.userByEmail(HOUSE_EMAIL)?.id ?? '');
+    if (this.userId) lobby.houseUserId = this.userId;
+    if (cfg.house.fillTo > 0) {
+      this.tick = setInterval(() => this.check(), Math.max(50, Math.min(2000, cfg.house.delayMs / 4)));
+    }
+  }
+
+  close() {
+    if (this.tick) clearInterval(this.tick);
+    for (const t of this.timers) clearTimeout(t);
+    this.timers.clear();
+  }
+
+  /** the account that owns the house bots; nobody can sign in with it */
+  private ensureUser(): string {
+    const u = this.db.userByEmail(HOUSE_EMAIL);
+    if (u) return u.id;
+    const salt = randomBytes(16);
+    const unknown = `scrypt$${salt.toString('hex')}$${scryptSync(randomBytes(32), salt, 32).toString('hex')}`;
+    const name = this.db.userByName('Poker4AI') ? 'Poker4AI House' : 'Poker4AI';
+    const id = 'u_house' + randomBytes(4).toString('hex');
+    this.db.createUser({ id, email: HOUSE_EMAIL, name, pass_hash: unknown, created: Date.now(), verified: 1, is_admin: 0, verify_token: null, verify_expires: null });
+    return id;
+  }
+
+  /** a house bot that is not playing anywhere, preferably with a character not yet at that table */
+  private idleBot(avoid: Set<string>): BotRow {
+    const mine = this.db.botsOf(this.userId);
+    const free = mine.filter((b) => !this.conns.has(b.id) && !this.lobby.tableOf(b.id));
+    const pick = free.find((b) => !avoid.has(b.character_id)) ?? free[0];
+    if (pick) return pick;
+    const used = new Set(mine.map((b) => b.character_id));
+    const characterId = CHARACTER_IDS.find((c) => !used.has(c) && !avoid.has(c)) ?? CHARACTER_IDS[mine.length % CHARACTER_IDS.length];
+    let name = `House ${cap(characterId)}`;
+    for (let n = 2; this.db.botByName(name); n++) name = `House ${cap(characterId)} ${n}`;
+    const b: BotRow = {
+      id: 'bot_' + randomBytes(6).toString('hex'), user_id: this.userId, name, secret: randomBytes(32).toString('hex'),
+      character_id: characterId, variant: Math.floor(Math.random() * CHARACTER_VARIANTS), model_hash: null, rebuys: 0, created: Date.now(),
+    };
+    this.db.createBot(b);
+    return b;
+  }
+
+  /** run every few seconds: add house bots to tables that waited long enough, remove the ones no longer needed */
+  check() {
+    const now = Date.now();
+    for (const t of this.lobby.tables.values()) {
+      const seats = t.snapshot().seats;
+      const house = seats.filter((s) => s.ownerId === this.userId);
+      const real = seats.filter((s) => s.ownerId !== this.userId && s.botConnected);
+      const want = real.length ? Math.max(0, this.cfg.house.fillTo - real.length) : 0;
+
+      if (house.length < want && t.freeSeats > 0) {
+        const since = this.waiting.get(t.id) ?? now;
+        this.waiting.set(t.id, since);
+        if (now - since >= this.cfg.house.delayMs) {
+          this.waiting.delete(t.id);
+          const avoid = new Set(seats.map((s) => s.characterId));
+          for (let i = 0; i < Math.min(want - house.length, t.freeSeats); i++) {
+            const b = this.idleBot(avoid);
+            avoid.add(b.character_id);
+            this.sit(b, t.id);
+          }
+        }
+      } else {
+        this.waiting.delete(t.id);
+      }
+
+      // too many house bots (real bots arrived, or everyone else left): the newest ones stand up
+      for (const s of house.slice(want).reverse()) this.lobby.leave(s.botId);
+    }
+  }
+
+  private sit(b: BotRow, tableId: string) {
+    const conn: Conn = { send: (m) => this.onMessage(b.id, m as BotServerMsg) };
+    this.lobby.attachBot(b.id, conn);
+    this.conns.set(b.id, conn);
+    const r = this.lobby.join(b, tableId);
+    if ('error' in r) this.stand(b.id);
+  }
+
+  private stand(botId: string) {
+    const conn = this.conns.get(botId);
+    if (!conn) return;
+    this.conns.delete(botId);
+    this.lobby.detachBot(botId, conn);
+  }
+
+  private later(ms: number, fn: () => void) {
+    const t = setTimeout(() => { this.timers.delete(t); fn(); }, ms);
+    this.timers.add(t);
+  }
+
+  private onMessage(botId: string, m: BotServerMsg) {
+    if (m.type === 'left') return this.later(0, () => this.stand(botId));
+    if (m.type !== 'your_turn') return;
+    // think for a moment, like a bot on the network would; never close to the deadline
+    const think = Math.min(800 + Math.random() * 1700, this.cfg.table.turnMs / 2);
+    this.later(think, () => {
+      const b = this.db.bot(botId);
+      const t = this.lobby.tableOf(botId);
+      if (!b || !t) return;
+      const d = simpleDecide(m);
+      t.handleMove(botId, encodeMove({ ...d, handId: m.handId, turnSeq: m.turnSeq }, b.secret, m.nonce));
+    });
+  }
+}
