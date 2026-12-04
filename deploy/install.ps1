@@ -75,6 +75,14 @@ foreach ($d in 'data', 'logs') { New-Item -ItemType Directory -Force -Path (Join
 # the service account reads the program and writes only to data\ and logs\
 Run icacls @($Root, '/grant', "*${SidNetworkService}:(OI)(CI)RX") | Out-Null
 foreach ($d in 'data', 'logs') { Run icacls @((Join-Path $Root $d), '/grant', "*${SidNetworkService}:(OI)(CI)M") | Out-Null }
+# node resolves the real path of the program at start-up (lstat on every parent folder):
+# the service account needs to read the attributes of each parent, without seeing its contents
+# (Windows re-checks inheritance in the whole tree below: slow on a big folder, but harmless)
+$parent = Split-Path -Parent $Root
+while ($parent -and (Split-Path -Parent $parent)) {
+    Run icacls @($parent, '/grant', "*${SidNetworkService}:(RA)") | Out-Null
+    $parent = Split-Path -Parent $parent
+}
 Ok 'Network Service can read the program and write data\ and logs\'
 
 # ---------------------------------------------------------------- 5. the service (scheduled task)

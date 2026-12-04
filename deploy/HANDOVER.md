@@ -113,6 +113,7 @@ models are in `data\`. Back up `data\` and `.env`.
 | Symptom | Cause and fix |
 |---|---|
 | install stops at "Node.js must be installed for all users" | reinstall Node.js with the normal installer from nodejs.org |
+| log: `EPERM: operation not permitted, lstat 'D:\...'` | Network Service may not read a parent folder of the project; `install.ps1` grants it read-attributes on each parent, run it again (or `icacls <folder> /grant *S-1-5-20:(RA)`) |
 | "Port ... is in use" | another program (or a hand-started `npm start`) holds the port; close it, or set `PORT` in `.env` and change the tunnel's URL to match |
 | status: server process running, public address does not answer | check the tunnel in the Cloudflare dashboard (status **Healthy**) and that its public hostname points to `http://localhost:<port>` (the `PORT` in `.env`) |
 | Cloudflare error page **1033** | the tunnel is not connected: `Get-Service CloudflaredPoker4AI`, start it if stopped |
