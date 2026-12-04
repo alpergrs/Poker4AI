@@ -25,7 +25,7 @@ const until = async (f: () => boolean, ms = 15000) => {
 
 beforeAll(async () => {
   dir = mkdtempSync(path.join(tmpdir(), 'p4ai-house-'));
-  const cfg = loadConfig({ dataDir: dir, webDist: path.join(dir, 'nope'), botRateLimit: 10000, house: { fillTo: 3, delayMs: DELAY } });
+  const cfg = loadConfig({ dataDir: dir, webDist: path.join(dir, 'nope'), botRateLimit: 10000, house: { fillTo: 5, delayMs: DELAY } });
   cfg.table = { ...cfg.table, turnMs: 600, actionDelayMs: 1, streetDelayMs: 1, handEndDelayMs: 1, betweenHandsMs: 1 };
   app = createApp(cfg, undefined, createMailer({}, true));
   await new Promise<void>((r) => app.server.listen(0, '127.0.0.1', r));
@@ -58,9 +58,11 @@ describe('house bots', () => {
     const t0 = Date.now();
     running.push(runBot({ url: base.replace('http', 'ws') + '/bot', ...a, log: () => {}, onMessage: (m) => msgs.push(m) }));
 
-    await until(() => houseSeats().length === 2);
+    // four house bots, all at once: the table is filled to 5 in one go
+    await until(() => houseSeats().length > 0);
     expect(Date.now() - t0).toBeGreaterThanOrEqual(DELAY);
-    expect(new Set(seats().map((s) => s.characterId)).size).toBe(3); // three different characters
+    expect(houseSeats().length).toBe(4);
+    expect(new Set(seats().map((s) => s.characterId)).size).toBe(5); // all different characters
     expect(houseSeats().every((s) => s.ownerOnline && s.botName.startsWith('House '))).toBe(true);
 
     // hands are played to the end, with the house bots' signed moves accepted
@@ -72,23 +74,28 @@ describe('house bots', () => {
 
     const board = (await (await fetch(base + '/api/leaderboard')).json() as any).leaderboard;
     expect(board.map((r: any) => r.botName)).toEqual(['AloneBot']);
-  }, 20000);
+  }, 30000);
 
   it('stand up as real bots arrive, and leave an empty table', async () => {
-    const b = await owner('Second');
-    const c = await owner('Third');
     const url = base.replace('http', 'ws') + '/bot';
-    const rb = runBot({ url, ...b, tableId: 't1', log: () => {} });
-    const rc = runBot({ url, ...c, tableId: 't1', log: () => {} });
-    running.push(rb, rc);
-    // 3 real bots >= fillTo 3: no house bot is needed any more
-    await until(() => houseSeats().length === 0);
-    expect(seats().length).toBe(3);
+    const later = await owner('Later');
+    // one seat is always free for a newcomer; each one sends a house bot home after the hand
+    for (const [i, name] of ['Second', 'Third', 'Fourth', 'Fifth'].entries()) {
+      running.push(runBot({ url, ...(await owner(name)), tableId: 't1', log: () => {} }));
+      if (i === 0) {
+        // the moment the table is full, a real bot asking for it makes a house bot stand up
+        await until(() => seats().length === 6);
+        const r = app.lobby.join(app.db.bot(later.botId)!, 't1');
+        expect('error' in r && r.error).toMatch(/house bot stands up/);
+      }
+      await until(() => houseSeats().length === 3 - i && seats().length === 5);
+    }
+    expect(houseSeats().length).toBe(0);
 
     // everyone leaves: nothing comes back
     for (const r of running) r.close();
     await until(() => seats().length === 0);
     await new Promise((r) => setTimeout(r, DELAY * 2));
     expect(seats().length).toBe(0);
-  }, 20000);
+  }, 30000);
 });

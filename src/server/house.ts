@@ -85,7 +85,9 @@ export class House {
         if (now - since >= this.cfg.house.delayMs) {
           this.waiting.delete(t.id);
           const avoid = new Set(seats.map((s) => s.characterId));
-          for (let i = 0; i < Math.min(want - house.length, t.freeSeats); i++) {
+          // count once: freeSeats drops with every bot that sits down
+          const add = Math.min(want - house.length, t.freeSeats);
+          for (let i = 0; i < add; i++) {
             const b = this.idleBot(avoid);
             avoid.add(b.character_id);
             this.sit(b, t.id);

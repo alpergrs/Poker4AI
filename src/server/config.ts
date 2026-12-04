@@ -59,7 +59,7 @@ export function loadConfig(over: Partial<Config> = {}): Config {
       maxStrikes: num('MAX_STRIKES', 3),
     },
     house: {
-      fillTo: Math.max(0, Math.min(6, num('HOUSE_FILL_TO', 3))),
+      fillTo: Math.max(0, Math.min(6, num('HOUSE_FILL_TO', 5))),
       delayMs: num('HOUSE_DELAY_MS', 30_000),
     },
     model: {

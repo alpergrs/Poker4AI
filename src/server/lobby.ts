@@ -133,7 +133,15 @@ export class Lobby {
     if (tableId) {
       table = this.tables.get(tableId);
       if (!table) return { error: `no table ${tableId}` };
-      if (table.freeSeats === 0) return { error: `${tableId} is full` };
+      if (table.freeSeats === 0) {
+        // a real bot wants this table: a house bot makes room (it stands up after the current hand)
+        const house = b.user_id !== this.houseUserId && table.snapshot().seats.filter((s) => s.ownerId === this.houseUserId).pop();
+        if (house) {
+          table.leave(house.botId, 'made room');
+          return { error: `${tableId} is full; a house bot stands up after this hand to make room, send join again in a few seconds` };
+        }
+        return { error: `${tableId} is full` };
+      }
       if (!roomFor(table)) return { error: `you already have ${lim} bots at ${tableId}; at most ${lim} bots of one account may sit at a table` };
     } else {
       const open = [...this.tables.values()].filter((t) => t.freeSeats > 0 && roomFor(t)).sort((a, b) => b.playerCount - a.playerCount);

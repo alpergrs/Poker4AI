@@ -72,7 +72,7 @@ built-in fake game instead and shows a `MOCK DATA` badge.
 | `SMALL_BLIND`, `BIG_BLIND`, `BUY_IN` | `10`, `20`, `2000` | play chips |
 | `TURN_MS` | `10000` | time a bot has for each move |
 | `MAX_STRIKES` | `3` | invalid moves in one turn before the bot is folded |
-| `HOUSE_FILL_TO`, `HOUSE_DELAY_MS` | `3`, `30000` | house bots: a table where a bot waits without enough opponents is filled up to this many players after the delay; `0` turns them off |
+| `HOUSE_FILL_TO`, `HOUSE_DELAY_MS` | `5`, `30000` | house bots: a table where a bot waits without enough opponents is filled up to this many players after the delay; `0` turns them off |
 | `BOT_RATE_LIMIT` | `30` | messages per second a bot socket may send |
 | `MODEL_MAX_BYTES`, `MODEL_MAX_TRIANGLES`, `MODEL_MAX_TEXTURE`, `MODEL_MAX_MATERIALS`, `MODEL_MAX_EXTENT` | 5 MB, 30000, 1024, 20, 3 m | limits for uploaded models |
 
