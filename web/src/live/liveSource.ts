@@ -1,11 +1,22 @@
 import type { DataSource, LeaderRow, TableSummary, WatchEvent } from '../../../shared/protocol';
 import { api } from './api';
 
-/** Spectator feed from the real server: WS /watch, with automatic reconnect. */
+/**
+ * Spectator feed from the real server, with automatic reconnect: WS /watch, or the same events as
+ * Server-Sent Events from /watch/stream when the WebSocket cannot get through (an antivirus web
+ * shield or a proxy on the way can block it while plain HTTPS works).
+ */
 export class LiveSource implements DataSource {
   private subs: ((e: WatchEvent) => void)[] = [];
   private ws?: WebSocket;
+  private es?: EventSource;
   private retry = 0;
+  /** WebSocket attempts in a row that never opened */
+  private failedOpens = 0;
+  /** a WebSocket opened once on this page: later drops are server restarts, not a blocked socket */
+  private wsWorked = false;
+  private mode: 'ws' | 'sse' = 'ws';
+  private openTimer?: ReturnType<typeof setTimeout>;
   tableId: string;
   onStatus?: (connected: boolean) => void;
 
@@ -13,39 +24,86 @@ export class LiveSource implements DataSource {
     this.tableId = tableId;
   }
 
+  /** 'ws' or 'sse', for the status line */
+  get transport() { return this.mode; }
+
   subscribe(cb: (e: WatchEvent) => void) { this.subs.push(cb); }
 
   start() { this.connect(); }
 
   /** reconnect, e.g. after signing in or out, so the server sees the new session */
   restart() {
-    const old = this.ws;
-    this.ws = undefined;
-    old?.close();
+    this.drop();
     this.connect();
   }
 
   watch(tableId: string) {
     this.tableId = tableId;
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'watch', tableId }));
+    if (this.mode === 'sse') this.restart(); // a stream watches one table: open a new one
+    else if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'watch', tableId }));
+  }
+
+  private emit(data: string) {
+    const ev = JSON.parse(data) as WatchEvent;
+    if (ev.type === 'table_state') this.tableId = ev.tableId;
+    for (const s of this.subs) s(ev);
+  }
+
+  private drop() {
+    clearTimeout(this.openTimer);
+    const ws = this.ws;
+    this.ws = undefined;
+    ws?.close();
+    this.es?.close();
+    this.es = undefined;
   }
 
   private connect() {
+    if (this.mode === 'sse') return this.connectStream();
     const url = new URL(`watch?table=${encodeURIComponent(this.tableId)}`, location.href);
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = new WebSocket(url);
     this.ws = ws;
-    ws.onopen = () => { this.retry = 0; this.onStatus?.(true); };
-    ws.onmessage = (m) => {
-      const ev = JSON.parse(m.data) as WatchEvent;
-      if (ev.type === 'table_state') this.tableId = ev.tableId;
-      for (const s of this.subs) s(ev);
+    let opened = false;
+    // a blocked WebSocket may neither open nor fail for a long time
+    this.openTimer = setTimeout(() => { if (this.ws === ws && !opened) ws.close(); }, 6000);
+    ws.onopen = () => {
+      opened = true;
+      clearTimeout(this.openTimer);
+      this.retry = 0;
+      this.failedOpens = 0;
+      this.wsWorked = true;
+      this.onStatus?.(true);
     };
+    ws.onmessage = (m) => this.emit(m.data);
     ws.onclose = () => {
       if (this.ws !== ws) return; // replaced on purpose
+      clearTimeout(this.openTimer);
+      this.ws = undefined;
       this.onStatus?.(false);
+      if (!opened && !this.wsWorked && ++this.failedOpens >= 2) {
+        this.mode = 'sse';
+        return this.connectStream();
+      }
       const wait = Math.min(10000, 500 * 2 ** this.retry++);
-      setTimeout(() => { if (this.ws === ws) this.connect(); }, wait);
+      setTimeout(() => { if (!this.ws && !this.es) this.connect(); }, wait);
+    };
+  }
+
+  private connectStream() {
+    const es = new EventSource(`watch/stream?table=${encodeURIComponent(this.tableId)}`);
+    this.es = es;
+    es.onopen = () => { this.retry = 0; this.onStatus?.(true); };
+    es.onmessage = (m) => this.emit(m.data);
+    es.onerror = () => {
+      if (this.es !== es) return;
+      this.onStatus?.(false);
+      // EventSource retries by itself unless the server answered with an error
+      if (es.readyState === EventSource.CLOSED) {
+        this.es = undefined;
+        const wait = Math.min(10000, 500 * 2 ** this.retry++);
+        setTimeout(() => { if (!this.ws && !this.es) this.connect(); }, wait);
+      }
     };
   }
 

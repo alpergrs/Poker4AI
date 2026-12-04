@@ -384,6 +384,7 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
         res.end(JSON.stringify(out));
         return;
       }
+      if (url.pathname === '/watch/stream') return watchStream(req, res, url);
       if (url.pathname.startsWith('/models/')) {
         const name = path.basename(url.pathname);
         if (!/^[0-9a-f]{64}\.glb$/.test(name) || !existsSync(path.join(modelDir, name))) throw new HttpError(404, 'no such model', 'not_found');
@@ -422,6 +423,8 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
   });
 
   const alive = new WeakMap<WebSocket, boolean>();
+  /** open /watch/stream responses */
+  const streams = new Set<http.ServerResponse>();
   const heartbeat = setInterval(() => {
     for (const ws of [...botWss.clients, ...watchWss.clients]) {
       if (alive.get(ws) === false) { ws.terminate(); continue; }
@@ -493,6 +496,37 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
     });
   }
 
+  /**
+   * The spectator feed as Server-Sent Events, for browsers whose WebSocket is blocked on the way
+   * (antivirus web shields, some proxies). Same events as WS /watch; to switch tables the page
+   * opens a new stream.
+   */
+  function watchStream(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store, no-transform',
+      'X-Accel-Buffering': 'no',
+      Connection: 'keep-alive',
+    });
+    // some filtering proxies hold back the first few KB of a response: push past them
+    res.write(`:${' '.repeat(2048)}\n\nretry: 2000\n\n`);
+    const conn: WatchConn = {
+      userId: userOf(req)?.id,
+      tableId: '',
+      send: (m) => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(m)}\n\n`); },
+    };
+    lobby.addWatcher(conn, url.searchParams.get('table') ?? 't1');
+    // Cloudflare closes a response that stays silent for 100 seconds
+    const ping = setInterval(() => res.write(':\n\n'), 15_000);
+    streams.add(res);
+    const done = () => {
+      clearInterval(ping);
+      streams.delete(res);
+      lobby.removeWatcher(conn);
+    };
+    req.on('close', done);
+  }
+
   function onWatch(ws: WebSocket, req: http.IncomingMessage) {
     alive.set(ws, true);
     ws.on('pong', () => alive.set(ws, true));
@@ -520,6 +554,7 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
       house.close();
       lobby.closeAll();
       for (const ws of [...botWss.clients, ...watchWss.clients]) ws.terminate();
+      for (const res of streams) res.end();
       server.close(() => { db.close(); resolve(); });
     }),
   };

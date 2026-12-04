@@ -107,6 +107,25 @@ async function startLive() {
     return `Saved. ${r.bot.name} now plays with it${b?.modelUrl ? ' (once its custom model is removed)' : ''}.`;
   });
   setRouter(picker, account);
+  // say so when the live feed is down, instead of showing a table that looks empty
+  const feed = document.createElement('div');
+  feed.className = 'feed-status hidden';
+  app.querySelector('.stage')!.appendChild(feed);
+  let feedTimer: ReturnType<typeof setTimeout> | undefined;
+  live.onStatus = (ok) => {
+    if (ok) {
+      clearTimeout(feedTimer);
+      feedTimer = undefined;
+      feed.classList.add('hidden');
+      return;
+    }
+    // short drops (a server restart) reconnect on their own: only show a lasting one.
+    // Every failed retry reports again; keep the first timer running.
+    feedTimer ??= setTimeout(() => {
+      feed.textContent = 'Connecting to the live table…';
+      feed.classList.remove('hidden');
+    }, 2500);
+  };
   live.start();
   await account.load();
 }
