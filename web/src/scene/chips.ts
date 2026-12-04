@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 import { chipMaterials, DENOMS } from './textures';
 
-const CHIP_H = 0.016;
-const chipGeo = new THREE.CylinderGeometry(0.055, 0.055, CHIP_H, 24);
-const COLUMN_OFFSETS: [number, number][] = [
+/** chips are drawn twice their real size so bets read clearly from the camera */
+const SIZE = 2;
+const CHIP_H = 0.016 * SIZE;
+const chipGeo = new THREE.CylinderGeometry(0.055 * SIZE, 0.055 * SIZE, CHIP_H, 24);
+const COLUMN_OFFSETS = ([
   [0, 0], [0.118, 0], [-0.118, 0], [0.059, 0.1], [-0.059, 0.1], [0.059, -0.1], [-0.059, -0.1], [0.177, 0.1], [-0.177, 0.1],
-];
+] as [number, number][]).map(([x, z]) => [x * SIZE, z * SIZE] as [number, number]);
 const MAX_PER_COLUMN = 10;
 
 /** A pile of chips for an amount, origin at the base centre. */
@@ -29,7 +31,7 @@ export function makeChipPile(amount: number): THREE.Group {
     const [ox, oz] = COLUMN_OFFSETS[ci];
     col.forEach((d, i) => {
       const m = new THREE.Mesh(chipGeo, chipMaterials(d));
-      m.position.set(ox + (Math.random() - 0.5) * 0.006, CHIP_H / 2 + i * CHIP_H, oz + (Math.random() - 0.5) * 0.006);
+      m.position.set(ox + (Math.random() - 0.5) * 0.006 * SIZE, CHIP_H / 2 + i * CHIP_H, oz + (Math.random() - 0.5) * 0.006 * SIZE);
       m.rotation.y = Math.random() * Math.PI;
       m.castShadow = true;
       m.receiveShadow = true;

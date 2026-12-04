@@ -66,6 +66,8 @@ export class TableView {
   private seats: SeatView[] = [];
   private labels: HTMLDivElement;
   private potLabel: HTMLDivElement;
+  /** the last move at the table, big on the right: "BluffGPT / RAISE 120" */
+  private lastAction: HTMLDivElement;
   private board: THREE.Mesh[] = [];
   private potPile?: THREE.Group;
   private potAmount = 0;
@@ -91,6 +93,10 @@ export class TableView {
     this.potLabel = document.createElement('div');
     this.potLabel.className = 'pot-label hidden';
     this.labels.appendChild(this.potLabel);
+    this.lastAction = document.createElement('div');
+    this.lastAction.className = 'last-action hidden';
+    this.lastAction.innerHTML = '<div class="la-bot"></div><div class="la-text"></div>';
+    container.appendChild(this.lastAction);
 
     this.camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
     this.camera.position.set(0, 4.9, 6.6);
@@ -327,6 +333,17 @@ export class TableView {
     sv.actionUntil = performance.now() + seconds * 1000;
   }
 
+  private showLast(sv: SeatView, text: string, cls: string) {
+    const el = this.lastAction;
+    (el.firstElementChild as HTMLElement).textContent = sv.info?.botName ?? `Seat ${sv.seat + 1}`;
+    const t = el.lastElementChild as HTMLElement;
+    t.textContent = text;
+    t.className = 'la-text ' + cls;
+    el.classList.remove('hidden', 'pop');
+    void el.offsetWidth; // restart the pop animation
+    el.classList.add('pop');
+  }
+
   // ------------------------------------------------------------ chips & cards
   private setBetPile(sv: SeatView, amount: number, from?: THREE.Vector3) {
     if (sv.betPile) this.scene.remove(sv.betPile);
@@ -432,6 +449,7 @@ export class TableView {
         ev.seats.forEach((s) => this.setSeat(s));
         this.clearTable();
         this.handId = 0;
+        this.lastAction.classList.add('hidden');
         if (ev.hand) this.applySnapshot(ev.hand);
         break;
       }
@@ -575,6 +593,7 @@ export class TableView {
     let cls = ev.action === 'fold' ? 'fold' : ev.action === 'allin' ? 'allin' : ev.action === 'raise' || ev.action === 'bet' ? 'raise' : 'neutral';
     if (ev.timeout) { text = 'TIMEOUT · ' + text; cls = 'bad'; }
     this.flash(sv, text, cls, ev.action.startsWith('post') ? 1.2 : 2);
+    this.showLast(sv, ev.action.startsWith('post') && !ev.timeout ? `${text} ${fmt(ev.amount)}` : text, cls);
 
     if (ev.action === 'fold') {
       sv.folded = true;
@@ -640,7 +659,8 @@ export class TableView {
         }, { ease: easeInOutCubic }));
         sv.label.classList.add('winner');
         sv.character?.react('win', 2.8);
-        this.flash(sv, `WINS ${fmt(w.amount)}${ev.pots.length > 1 || pot.winners.length > 1 ? '' : ''}`, 'win', 3);
+        this.flash(sv, `WINS ${fmt(w.amount)}`, 'win', 3);
+        this.showLast(sv, `WINS ${fmt(w.amount)}`, 'win');
       }
     }
     await Promise.all(moves);

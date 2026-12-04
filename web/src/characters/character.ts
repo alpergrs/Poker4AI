@@ -13,18 +13,27 @@ interface Pose {
   rS: number; rA: number; rE: number;
 }
 
-const ON_TABLE = { S: -1.0, A: 0.14, E: -0.85 };
+// Hands rest on the rail of the table (top at y 0.88, 0.28 to 0.66 in front of the hip).
+// The angles were solved for CHAIR_SEAT_Y below and an upright torso (0.06); change them together.
+const ON_TABLE = { S: -0.82, A: 0.14, E: -1.1 };
+/** shoulder pitch that keeps a resting hand on the rail when the torso leans by torsoX */
+const rest = (torsoX: number) => ON_TABLE.S - (torsoX - 0.06);
+const both = (torsoX: number) => ({ lS: rest(torsoX), lA: ON_TABLE.A, lE: ON_TABLE.E, rS: rest(torsoX), rA: ON_TABLE.A, rE: ON_TABLE.E });
 const SEATED: Record<Mood, Pose> = {
-  idle: { torsoX: 0.06, headX: 0, headZ: 0, lS: ON_TABLE.S, lA: ON_TABLE.A, lE: ON_TABLE.E, rS: ON_TABLE.S, rA: ON_TABLE.A, rE: ON_TABLE.E },
-  thinking: { torsoX: 0.1, headX: 0.08, headZ: 0.14, lS: ON_TABLE.S, lA: ON_TABLE.A, lE: ON_TABLE.E, rS: -1.25, rA: -0.25, rE: -2.25 },
-  act: { torsoX: 0.14, headX: 0.12, headZ: 0, lS: ON_TABLE.S, lA: ON_TABLE.A, lE: ON_TABLE.E, rS: -1.45, rA: 0.05, rE: -0.25 },
+  idle: { torsoX: 0.06, headX: 0, headZ: 0, ...both(0.06) },
+  thinking: { torsoX: 0.1, headX: 0.08, headZ: 0.14, ...both(0.1), rS: -1.25, rA: -0.25, rE: -2.25 },
+  // lean in and reach to the inner edge of the rail, above it rather than through it
+  act: { torsoX: 0.2, headX: 0.12, headZ: 0, ...both(0.2), rS: -1.43, rA: 0.05, rE: -0.29 },
   fold: { torsoX: -0.12, headX: -0.05, headZ: 0, lS: -0.55, lA: -0.42, lE: -1.55, rS: -0.55, rA: -0.42, rE: -1.55 },
   win: { torsoX: -0.06, headX: -0.25, headZ: 0, lS: -2.9, lA: 0.35, lE: -0.3, rS: -2.9, rA: 0.35, rE: -0.3 },
-  sleep: { torsoX: 0.2, headX: 0.55, headZ: 0.1, lS: ON_TABLE.S, lA: ON_TABLE.A, lE: ON_TABLE.E, rS: ON_TABLE.S, rA: ON_TABLE.A, rE: ON_TABLE.E },
+  sleep: { torsoX: 0.2, headX: 0.55, headZ: 0.1, ...both(0.2) },
 };
 const STANDING_IDLE: Pose = { torsoX: 0, headX: 0, headZ: 0, lS: 0.05, lA: 0.12, lE: -0.18, rS: 0.05, rA: 0.12, rE: -0.18 };
 
-export const CHAIR_SEAT_Y = 0.5;
+/** seat height: high enough that the shoulders are well above the table (top of the rail 0.88) */
+export const CHAIR_SEAT_Y = 0.62;
+/** thighs slope down a little, so the knees stay under the table edge at this seat height */
+const THIGH_DROP = 0.3;
 
 export class Character {
   readonly object = new THREE.Group();
@@ -45,8 +54,8 @@ export class Character {
       this.rig.root.position.y = this.rig.floating ? CHAIR_SEAT_Y - HIP + 0.12 : CHAIR_SEAT_Y - HIP;
       for (const leg of [this.rig.legL, this.rig.legR]) {
         if (!leg) continue;
-        leg.upper.rotation.x = -Math.PI / 2;
-        leg.lower.rotation.x = Math.PI / 2;
+        leg.upper.rotation.x = -Math.PI / 2 + THIGH_DROP;
+        leg.lower.rotation.x = Math.PI / 2 - THIGH_DROP;
       }
       if (this.rig.legL) this.rig.legL.upper.rotation.z = 0.08;
       if (this.rig.legR) this.rig.legR.upper.rotation.z = -0.08;

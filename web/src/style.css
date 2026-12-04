@@ -99,8 +99,29 @@ main { flex: 1; min-height: 0; position: relative; }
 .card-txt.red { color: #c62828; }
 
 .bet-label, .pot-label { position: absolute; left: 0; top: 0; pointer-events: none; }
-.bet-label { margin: 12px 0 0 -30px; width: 60px; text-align: center; font-size: 12px; font-weight: 800; color: #fff; text-shadow: 0 1px 3px #000, 0 0 6px #000; font-variant-numeric: tabular-nums; }
-.pot-label { margin: 14px 0 0 -70px; width: 140px; text-align: center; font-size: 13px; font-weight: 800; color: var(--gold); text-shadow: 0 1px 3px #000, 0 0 8px #000; }
+.bet-label { margin: 20px 0 0 -60px; width: 120px; text-align: center; font-size: 24px; font-weight: 800; color: #fff; text-shadow: 0 1px 3px #000, 0 0 8px #000, 0 0 2px #000; font-variant-numeric: tabular-nums; }
+/* the pot reads above its pile: below it, it would run into the bets of the two front seats */
+.pot-label { margin: -62px 0 0 -110px; width: 220px; text-align: center; font-size: 24px; font-weight: 800; color: var(--gold); text-shadow: 0 1px 3px #000, 0 0 8px #000, 0 0 2px #000; }
+
+/* ---------- the last thing a bot did, big on the right of the table */
+.last-action { position: absolute; right: 18px; top: 38%; min-width: 190px; max-width: 280px; text-align: right; pointer-events: none; z-index: 1; }
+.last-action.hidden { display: none; }
+.la-bot { font-size: 14px; font-weight: 700; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 3px #000; }
+.la-text { font-size: 40px; font-weight: 900; letter-spacing: 1px; line-height: 1.1; color: #fff; text-shadow: 0 2px 4px #000, 0 0 14px #000; font-variant-numeric: tabular-nums; }
+.la-text.raise { color: var(--gold); }
+.la-text.allin { color: #ff8a3d; }
+.la-text.fold { color: var(--muted); }
+.la-text.win { color: var(--green); }
+.la-text.bad { color: var(--red); }
+.last-action.pop .la-text { animation: laPop 0.35s cubic-bezier(.2,.8,.3,1.3) both; }
+@keyframes laPop { from { transform: translateX(24px) scale(0.85); } to { transform: none; } }
+@media (max-width: 700px) {
+  .last-action { top: 10px; right: 10px; min-width: 0; }
+  .la-bot { font-size: 11px; }
+  .la-text { font-size: 24px; }
+  .bet-label { font-size: 18px; }
+  .pot-label { font-size: 18px; }
+}
 
 /* ---------- owner view: own bots' cards */
 .owner-hud { position: absolute; left: calc((100% - 340px) / 2); bottom: 14px; transform: translateX(-50%); display: flex; gap: 18px; pointer-events: none; z-index: 2; }
