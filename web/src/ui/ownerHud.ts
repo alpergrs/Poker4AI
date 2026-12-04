@@ -8,6 +8,8 @@ interface Mine {
   botName: string;
   cards?: [Card, Card];
   startStack: number;
+  /** chips in front of the bot right now */
+  stack: number;
   folded: boolean;
   status: string;
   statusCls: string;
@@ -72,7 +74,7 @@ export class OwnerHud {
             const n = this.names.get(p.seat);
             if (n?.ownerId !== this.ownerId) continue;
             this.mine.set(p.seat, {
-              seat: p.seat, botName: n.name, startStack: p.startStack, folded: p.folded, status: p.folded ? 'Folded' : 'Waiting',
+              seat: p.seat, botName: n.name, startStack: p.startStack, stack: p.stack, folded: p.folded, status: p.folded ? 'Folded' : 'Waiting',
               statusCls: '', deadline: h.turn?.seat === p.seat ? h.turn.deadline : 0, turnStart: Date.now(), unranked: h.unranked.includes(p.seat),
             });
           }
@@ -92,7 +94,7 @@ export class OwnerHud {
         for (const p of ev.players) {
           const n = this.names.get(p.seat);
           if (n?.ownerId !== this.ownerId) continue;
-          this.mine.set(p.seat, { seat: p.seat, botName: n.name, startStack: p.stack, folded: false, status: 'Waiting for cards', statusCls: '', deadline: 0, turnStart: 0, unranked: ev.unranked.includes(p.seat) });
+          this.mine.set(p.seat, { seat: p.seat, botName: n.name, startStack: p.stack, stack: p.stack, folded: false, status: 'Waiting for cards', statusCls: '', deadline: 0, turnStart: 0, unranked: ev.unranked.includes(p.seat) });
         }
         this.render(true);
         break;
@@ -121,6 +123,7 @@ export class OwnerHud {
         const m = this.mine.get(ev.seat);
         if (!m) return;
         m.deadline = 0;
+        m.stack = ev.stack;
         const verb: Record<string, string> = {
           post_sb: `Posted small blind ${fmt(ev.amount)}`, post_bb: `Posted big blind ${fmt(ev.amount)}`, fold: 'Folded', check: 'Checked',
           call: `Called ${fmt(ev.amount)}`, bet: `Bet ${fmt(ev.betTotal)}`, raise: `Raised to ${fmt(ev.betTotal)}`, allin: `All-in for ${fmt(ev.betTotal)}`,
@@ -129,6 +132,11 @@ export class OwnerHud {
         m.statusCls = ev.timeout ? 'bad' : ev.action === 'allin' ? 'allin' : '';
         if (ev.action === 'fold') m.folded = true;
         this.render(false);
+        break;
+      }
+      case 'rebuy': {
+        const m = this.mine.get(ev.seat);
+        if (m) { m.stack = ev.stack; this.render(false); }
         break;
       }
       case 'street':
@@ -144,6 +152,7 @@ export class OwnerHud {
           const m = this.mine.get(s.seat);
           if (!m) continue;
           m.deadline = 0;
+          m.stack = s.stack;
           const d = s.stack - m.startStack;
           m.status = d > 0 ? `Won ${fmt(d)}` : d < 0 ? `Lost ${fmt(-d)}` : 'Broke even';
           m.statusCls = d > 0 ? 'win' : d < 0 ? 'bad' : '';
@@ -173,7 +182,7 @@ export class OwnerHud {
       const el = this.root.querySelector<HTMLElement>(`[data-seat="${m.seat}"]`)!;
       m.el = el;
       el.className = `oh-bot ${m.statusCls} ${m.folded ? 'folded' : ''} ${m.deadline ? 'on-turn' : ''}`;
-      el.querySelector('.oh-head')!.innerHTML = `<span class="oh-you">YOUR BOT</span> ${m.botName}${m.unranked ? ' <span class="badge unranked" title="Another of your bots is in this hand, so winnings from it do not count on the leaderboard">UNRANKED</span>' : ''}`;
+      el.querySelector('.oh-head')!.innerHTML = `<span class="oh-you">YOUR BOT</span> ${m.botName}<span class="oh-stack" title="Chips in front of this bot">${fmt(m.stack)}</span>${m.unranked ? ' <span class="badge unranked" title="Another of your bots is in this hand, so winnings from it do not count on the leaderboard">UNRANKED</span>' : ''}`;
       const cardsEl = el.querySelector<HTMLElement>('.oh-cards')!;
       const key = m.cards?.join('') ?? '';
       if (cardsEl.dataset.key !== key) {

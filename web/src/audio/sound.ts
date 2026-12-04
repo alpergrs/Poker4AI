@@ -48,6 +48,9 @@ const VOICES: Record<string, VoiceDef> = {
 };
 export const voiceOf = (characterId: string): VoiceDef => VOICES[characterId] ?? VOICES.ozan;
 
+/** characters that knock on the table to check; everybody else says "Check" */
+const KNOCKERS = new Set(['ozan', 'kwame', 'yuki', 'theo', 'dana', 'noor', 'unit7', 'bones', 'merlo', 'ember']);
+
 const LINES: Record<Call, string[]> = {
   check: ['Check.', 'Check.', 'Check it.'],
   call: ['Call.', 'I call.', 'Call.'],
@@ -239,6 +242,17 @@ class Sound {
     const want = pool.filter((v) => (sex === 'female' ? F.test(v.name) && !/\bmale/i.test(v.name.replace(/female/i, '')) : M.test(v.name) && !/female/i.test(v.name)));
     const list = want.length ? want : pool;
     return list.length ? list[seed % list.length] : undefined;
+  }
+
+  /**
+   * A check is either knock knock on the table or the word "Check", never both: each character has
+   * its habit. A talker whose voice group is turned off knocks instead, so a check is never silent.
+   */
+  check(characterId: string) {
+    const v = voiceOf(characterId);
+    const talker = KNOCKERS.has(characterId) === false && 'speechSynthesis' in window && this.settings.groups[v.group];
+    if (talker) this.say(characterId, 'check');
+    else this.fx('check');
   }
 
   /** a bot says its move out loud, in its character's voice */

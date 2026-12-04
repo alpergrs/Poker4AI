@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { Acc, CharDef, HairStyle, Outfit } from './defs';
 import { flagMaterial, plaidMaterial } from '../scene/textures';
 
@@ -31,7 +32,8 @@ function mat(color: number, o: MatOpts = {}) {
       color,
       roughness: o.rough ?? 0.78,
       metalness: o.metal ?? 0,
-      flatShading: !o.smooth,
+      // smooth shading everywhere: the characters read soft, not faceted (o.smooth is kept for callers)
+      flatShading: false,
       emissive: o.emissive ? color : 0x000000,
       emissiveIntensity: o.emissive ? 1.2 : 0,
       transparent: o.opacity !== undefined,
@@ -52,10 +54,12 @@ function add(parent: THREE.Object3D, geo: THREE.BufferGeometry, material: THREE.
   return me;
 }
 
-const sphere = (r: number, w = 10, h = 8) => new THREE.SphereGeometry(r, w, h);
-const cyl = (rt: number, rb: number, h: number, s = 8) => new THREE.CylinderGeometry(rt, rb, h, s);
-const box = (x: number, y: number, z: number) => new THREE.BoxGeometry(x, y, z);
-const cap = (r: number, theta: number) => new THREE.SphereGeometry(r, 14, 8, 0, Math.PI * 2, 0, theta);
+// Shapes get about twice the segments the call asks for, so curves stay round with smooth shading,
+// and boxes get rounded edges.
+const sphere = (r: number, w = 10, h = 8) => new THREE.SphereGeometry(r, Math.max(18, w * 2), Math.max(12, h * 2));
+const cyl = (rt: number, rb: number, h: number, s = 8) => new THREE.CylinderGeometry(rt, rb, h, Math.max(18, s * 2));
+const box = (x: number, y: number, z: number) => new RoundedBoxGeometry(x, y, z, 3, Math.min(x, y, z) * 0.22);
+const cap = (r: number, theta: number) => new THREE.SphereGeometry(r, 56, 28, 0, Math.PI * 2, 0, theta);
 
 function shade(color: number, f: number) {
   return new THREE.Color(color).multiplyScalar(f).getHex();
@@ -198,7 +202,7 @@ function hair(head: THREE.Group, style: HairStyle, color: number) {
     case 'ponytail':
       top(0.216, Math.PI * 0.48);
       add(h, sphere(0.07, 8, 6), m, 0, 0.06, -0.21);
-      add(h, new THREE.ConeGeometry(0.065, 0.3, 7), m, 0, -0.12, -0.25).rotation.x = Math.PI + 0.25;
+      add(h, new THREE.ConeGeometry(0.065, 0.3, 14), m, 0, -0.12, -0.25).rotation.x = Math.PI + 0.25;
       break;
     case 'undercut':
       top(0.204, Math.PI * 0.46, -0.38);
@@ -221,7 +225,7 @@ function accessories(rig: Rig, list: Acc[], t: { torsoTop: number; torsoBot: num
     const [kind, flag] = a.split(':') as [string, string | undefined];
     switch (kind) {
       case 'glasses':
-        for (const s of [1, -1]) add(hc, new THREE.TorusGeometry(0.042, 0.008, 6, 14), mat(0x222222, { rough: 0.3 }), s * 0.072, 0.02, 0.2);
+        for (const s of [1, -1]) add(hc, new THREE.TorusGeometry(0.042, 0.008, 12, 28), mat(0x222222, { rough: 0.3 }), s * 0.072, 0.02, 0.2);
         add(hc, box(0.06, 0.01, 0.01), mat(0x222222), 0, 0.025, 0.205);
         break;
       case 'sunglasses':
@@ -229,7 +233,7 @@ function accessories(rig: Rig, list: Acc[], t: { torsoTop: number; torsoBot: num
         add(hc, box(0.19, 0.012, 0.012), mat(0x0c0c0e), 0, 0.04, 0.2);
         break;
       case 'beard': {
-        const b = add(hc, new THREE.SphereGeometry(0.188, 12, 8, 0, Math.PI * 2, Math.PI * 0.6, Math.PI * 0.32), beardMat, 0, -0.01, 0.025);
+        const b = add(hc, new THREE.SphereGeometry(0.188, 24, 16, 0, Math.PI * 2, Math.PI * 0.6, Math.PI * 0.32), beardMat, 0, -0.01, 0.025);
         b.scale.set(1.02, 1.2, 1);
         for (const s of [1, -1]) add(hc, box(0.06, 0.022, 0.03), beardMat, s * 0.032, -0.05, 0.19).rotation.z = s * -0.2;
         break;
@@ -247,10 +251,10 @@ function accessories(rig: Rig, list: Acc[], t: { torsoTop: number; torsoBot: num
       }
       case 'beanie':
         add(hc, cap(0.224, Math.PI * 0.5), mat(0x2e4a3a), 0, 0.02, 0).rotation.x = -0.25;
-        add(hc, new THREE.TorusGeometry(0.212, 0.03, 6, 18), mat(0x2e4a3a), 0, 0.06, -0.015).rotation.x = Math.PI / 2 - 0.25;
+        add(hc, new THREE.TorusGeometry(0.212, 0.03, 12, 36), mat(0x2e4a3a), 0, 0.06, -0.015).rotation.x = Math.PI / 2 - 0.25;
         break;
       case 'headphones':
-        add(hc, new THREE.TorusGeometry(0.225, 0.018, 6, 16, Math.PI), mat(0x222222, { rough: 0.3 }), 0, 0, 0);
+        add(hc, new THREE.TorusGeometry(0.225, 0.018, 12, 32, Math.PI), mat(0x222222, { rough: 0.3 }), 0, 0, 0);
         for (const s of [1, -1]) add(hc, cyl(0.06, 0.06, 0.05, 12), mat(0xe85d75, { rough: 0.4 }), s * 0.215, 0, 0).rotation.z = Math.PI / 2;
         break;
       case 'tie':
@@ -261,11 +265,11 @@ function accessories(rig: Rig, list: Acc[], t: { torsoTop: number; torsoBot: num
         for (const s of [1, -1]) add(rig.torso, new THREE.ConeGeometry(0.04, 0.08, 4), mat(0xb3122e), s * 0.04, TORSO - 0.02, frontZ(t, TORSO) + 0.02).rotation.z = s * Math.PI / 2;
         break;
       case 'chain':
-        add(rig.torso, new THREE.TorusGeometry(0.12, 0.013, 6, 18), gold, 0, TORSO - 0.06, 0.06).rotation.x = Math.PI / 2 - 0.55;
+        add(rig.torso, new THREE.TorusGeometry(0.12, 0.013, 12, 36), gold, 0, TORSO - 0.06, 0.06).rotation.x = Math.PI / 2 - 0.55;
         break;
       case 'scarf': {
         const fm = flagMaterial(flag!);
-        add(rig.torso, new THREE.TorusGeometry(0.12, 0.05, 8, 18), fm, 0, TORSO + 0.005, 0).rotation.x = Math.PI / 2;
+        add(rig.torso, new THREE.TorusGeometry(0.12, 0.05, 16, 36), fm, 0, TORSO + 0.005, 0).rotation.x = Math.PI / 2;
         const tail = add(rig.torso, box(0.08, 0.28, 0.025), flagMaterial(flag!, true), 0.07, TORSO - 0.16, frontZ(t, TORSO - 0.16) + 0.01);
         tail.rotation.z = 0.08;
         break;
@@ -276,7 +280,7 @@ function accessories(rig: Rig, list: Acc[], t: { torsoTop: number; torsoBot: num
         break;
       }
       case 'bandana':
-        add(hc, new THREE.TorusGeometry(0.206, 0.03, 6, 22), flagMaterial(flag!), 0, 0.075, 0).rotation.x = Math.PI / 2 - 0.25;
+        add(hc, new THREE.TorusGeometry(0.206, 0.03, 12, 44), flagMaterial(flag!), 0, 0.075, 0).rotation.x = Math.PI / 2 - 0.25;
         break;
     }
   }
@@ -307,7 +311,7 @@ function buildHuman(d: CharDef, v: number): Rig {
   } else if (d.outfit === 'jacket') {
     add(rig.torso, box(0.1, 0.42, 0.012), mat(v === 0xf5f5f5 ? 0x2b2b2b : 0xeeeeee), 0, TORSO / 2, frontZ(t, TORSO / 2));
   } else if (d.outfit === 'hoodie') {
-    add(rig.torso, new THREE.TorusGeometry(0.13, 0.05, 6, 14), om.top, 0, TORSO - 0.01, -0.04).rotation.x = Math.PI / 2 + 0.4;
+    add(rig.torso, new THREE.TorusGeometry(0.13, 0.05, 12, 28), om.top, 0, TORSO - 0.01, -0.04).rotation.x = Math.PI / 2 + 0.4;
     add(rig.torso, box(0.24, 0.1, 0.02), mat(shade(v, 0.8)), 0, 0.13, frontZ(t, 0.13));
   }
 
@@ -408,7 +412,7 @@ function buildCat(v: number): Rig {
     add(rig.head, box(0.008, 0.045, 0.01), mat(0x050505), s * 0.075, 0.22, 0.186);
     for (let k = -1; k <= 1; k++) add(rig.head, box(0.13, 0.004, 0.004), mat(0xffffff), s * 0.16, 0.14 + k * 0.022, 0.15).rotation.z = s * k * 0.15;
   }
-  add(rig.torso, new THREE.TorusGeometry(0.13, 0.05, 6, 14), hoodie, 0, TORSO - 0.01, -0.04).rotation.x = Math.PI / 2 + 0.4;
+  add(rig.torso, new THREE.TorusGeometry(0.13, 0.05, 12, 28), hoodie, 0, TORSO - 0.01, -0.04).rotation.x = Math.PI / 2 + 0.4;
   rig.tail = chainTail(rig.body, fur, 6, 0.04, 0.12, new THREE.Vector3(0, 0.02, -0.14));
   return rig;
 }
@@ -423,10 +427,10 @@ function buildWizard(d: CharDef, v: number): Rig {
   humanFace(rig.head, skin, mat(0xeeeeee));
   hair(rig.head, 'long', 0xe8e8e8);
   const white = mat(0xf2f2f2);
-  add(rig.head, new THREE.ConeGeometry(0.15, 0.42, 8), white, 0, -0.05, 0.12).rotation.x = Math.PI - 0.25;
+  add(rig.head, new THREE.ConeGeometry(0.15, 0.42, 16), white, 0, -0.05, 0.12).rotation.x = Math.PI - 0.25;
   for (const s of [1, -1]) add(rig.head, box(0.08, 0.03, 0.04), white, s * 0.04, 0.13, 0.19).rotation.z = s * -0.3;
   add(rig.head, cyl(0.33, 0.33, 0.02, 16), mat(shade(v, 0.7)), 0, 0.35, 0);
-  const hat = add(rig.head, new THREE.ConeGeometry(0.2, 0.5, 10), mat(shade(v, 0.7)), 0, 0.6, -0.04);
+  const hat = add(rig.head, new THREE.ConeGeometry(0.2, 0.5, 20), mat(shade(v, 0.7)), 0, 0.6, -0.04);
   hat.rotation.x = -0.25;
   const star = mat(0xffe066, { emissive: true });
   for (const [x, y, z] of [[0.06, 0.5, 0.12], [-0.07, 0.62, 0.06], [0.03, 0.72, 0.03]]) add(rig.head, new THREE.OctahedronGeometry(0.025), star, x, y, z);
@@ -438,7 +442,7 @@ function buildGhost(v: number): Rig {
   const t = { torsoTop: 0.25, torsoBot: 0.33 };
   const rig = humanoid({ ...t, skin: sheet, top: sheet, sleeve: sheet, forearm: sheet, hands: sheet, bottom: sheet, noLegs: true, noNeck: true, limbR: 0.05 });
   rig.torso.clear();
-  const g = new THREE.CylinderGeometry(0.25, 0.34, 0.85, 20, 2, true);
+  const g = new THREE.CylinderGeometry(0.25, 0.34, 0.85, 32, 2, true);
   const pos = g.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     if (pos.getY(i) < -0.4) pos.setY(i, pos.getY(i) + 0.05 * Math.sin(6 * Math.atan2(pos.getX(i), pos.getZ(i))));
@@ -451,7 +455,7 @@ function buildGhost(v: number): Rig {
   add(rig.head, sphere(0.255, 16, 12), sheet, 0, 0.05, 0);
   const black = mat(0x111111, { smooth: true });
   for (const k of [1, -1]) add(rig.head, sphere(0.04, 10, 8), black, k * 0.08, 0.09, 0.22).scale.set(1, 1.4, 0.5);
-  add(rig.head, new THREE.TorusGeometry(0.028, 0.012, 6, 12), black, 0, -0.01, 0.235);
+  add(rig.head, new THREE.TorusGeometry(0.028, 0.012, 12, 24), black, 0, -0.01, 0.235);
   rig.floating = true;
   return rig;
 }
@@ -464,9 +468,9 @@ function buildAstronaut(v: number): Rig {
   humanFace(rig.head, mat(0xd8a07a), mat(0x3a2314));
   hair(rig.head, 'short', 0x3a2314);
   add(rig.head, sphere(0.285, 18, 14), mat(0xcfe8ff, { opacity: 0.22, rough: 0.05, metal: 0.2, smooth: true }), 0, 0.2, 0);
-  const visor = add(rig.head, new THREE.SphereGeometry(0.29, 18, 8, Math.PI / 2 - 1.0, 2.0, Math.PI * 0.12, Math.PI * 0.28), mat(0xd4a017, { metal: 0.9, rough: 0.15, smooth: true }), 0, 0.2, 0);
+  const visor = add(rig.head, new THREE.SphereGeometry(0.29, 36, 16, Math.PI / 2 - 1.0, 2.0, Math.PI * 0.12, Math.PI * 0.28), mat(0xd4a017, { metal: 0.9, rough: 0.15, smooth: true }), 0, 0.2, 0);
   (visor.material as THREE.Material).side = THREE.DoubleSide;
-  add(rig.torso, new THREE.TorusGeometry(0.16, 0.04, 8, 18), accent, 0, TORSO + 0.02, 0).rotation.x = Math.PI / 2;
+  add(rig.torso, new THREE.TorusGeometry(0.16, 0.04, 16, 36), accent, 0, TORSO + 0.02, 0).rotation.x = Math.PI / 2;
   add(rig.torso, box(0.18, 0.12, 0.03), accent, 0, 0.3, frontZ(t, 0.3) + 0.01);
   for (let i = 0; i < 3; i++) add(rig.torso, box(0.03, 0.03, 0.01), mat([0x40e0ff, 0x7dff6b, 0xff4d4d][i], { emissive: true }), -0.05 + i * 0.05, 0.3, frontZ(t, 0.3) + 0.027);
   add(rig.torso, box(0.36, 0.42, 0.16), suit, 0, 0.26, -0.2);
@@ -490,7 +494,7 @@ function buildDragon(v: number): Rig {
     const eye = add(rig.head, sphere(0.035, 8, 6), mat(0xffc400, { emissive: true }), s * 0.09, 0.27, 0.13);
     eye.scale.set(1, 0.8, 0.6);
     add(rig.head, box(0.008, 0.04, 0.01), mat(0x050505), s * 0.09, 0.27, 0.152);
-    const h = add(rig.head, new THREE.ConeGeometry(0.035, 0.18, 6), horn, s * 0.1, 0.38, -0.08);
+    const h = add(rig.head, new THREE.ConeGeometry(0.035, 0.18, 12), horn, s * 0.1, 0.38, -0.08);
     h.rotation.set(-0.6, 0, s * -0.25);
     // wings
     const w = new THREE.Group();

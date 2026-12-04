@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { SeatInfo, WatchEvent, ActionKind, HandSnapshot } from '../../../shared/protocol';
 import { Character, CHAIR_SEAT_Y } from '../characters/character';
 import { ModelCharacter } from '../characters/modelCharacter';
@@ -52,6 +53,10 @@ interface SeatView {
   turnStart: number;
   turnDeadline: number;
   actionUntil: number;
+  /** height of the plate in px, full and compact, measured from time to time */
+  plateH: number;
+  compactH: number;
+  hideableH: number;
 }
 
 function ellipsePoint(angle: number, rx: number, rz: number, y: number) {
@@ -80,6 +85,7 @@ export class TableView {
   private active = true;
   private last = performance.now();
   private tmp = new THREE.Vector3();
+  private frameNo = 0;
   handId = 0;
 
   constructor(private container: HTMLElement) {
@@ -144,17 +150,22 @@ export class TableView {
     const s = this.scene;
     s.background = new THREE.Color(0x0b0d12);
     s.fog = new THREE.Fog(0x0b0d12, 10, 24);
-    s.add(new THREE.HemisphereLight(0xc8d8ff, 0x3a2a1a, 1.1));
+    // a soft room light from every side, so shapes read rounded rather than lit by hard spots only
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    s.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    s.environmentIntensity = 0.4;
+    pmrem.dispose();
+    s.add(new THREE.HemisphereLight(0xc8d8ff, 0x3a2a1a, 0.85));
     const fill = new THREE.DirectionalLight(0xb0c0ff, 0.9);
     fill.position.set(-4, 5, 6);
     s.add(fill);
     // two softer lamps instead of one hot spot, so the middle of the felt is not washed out
     for (const x of [-1.25, 1.25]) {
-      const spot = new THREE.SpotLight(0xffe2b0, 30, 12, 0.85, 0.9, 1.6);
+      const spot = new THREE.SpotLight(0xffe2b0, 24, 12, 0.85, 1, 1.6);
       spot.position.set(x, 3.9, 0.15);
       spot.target.position.set(x * 0.7, 0, 0.1);
       spot.castShadow = true;
-      spot.shadow.mapSize.set(1024, 1024);
+      spot.shadow.mapSize.set(2048, 2048);
       spot.shadow.bias = -0.0004;
       spot.shadow.normalBias = 0.02;
       s.add(spot, spot.target);
@@ -281,7 +292,7 @@ export class TableView {
     return {
       seat, angle, charPos, cardPos, betPos, btnPos, chair, label, betLabel, front,
       el: { bot: q('.sl-botname'), botDot: q('.bot-dot'), owner: q('.sl-ownername'), ownerDot: q('.owner-dot'), stack: q('.sl-stack'), badges: q('.sl-badges'), action: q('.sl-action'), timer: q('.sl-timer > div'), cards: q('.sl-cards') },
-      cards: [], bet: 0, inHand: false, folded: false, turnStart: 0, turnDeadline: 0, actionUntil: 0,
+      cards: [], bet: 0, inHand: false, folded: false, turnStart: 0, turnDeadline: 0, actionUntil: 0, plateH: 93, compactH: 54, hideableH: 39,
     };
   }
 
@@ -383,7 +394,13 @@ export class TableView {
 
   private actionSound(sv: SeatView, ev: Extract<WatchEvent, { type: 'action' }>) {
     if (ev.timeout) sound.fx('timeout');
-    const fx = { post_sb: 'chips', post_bb: 'chips', check: 'check', call: 'chips', bet: 'chips', raise: 'chips', allin: 'allin', fold: 'fold' } as const;
+    // a check is a knock or a word, depending on the character
+    if (ev.action === 'check') {
+      if (sv.info) sound.check(sv.info.characterId);
+      else sound.fx('check');
+      return;
+    }
+    const fx = { post_sb: 'chips', post_bb: 'chips', call: 'chips', bet: 'chips', raise: 'chips', allin: 'allin', fold: 'fold' } as const;
     sound.fx(fx[ev.action], ev.timeout ? 0.35 : 0);
     // blinds are posted without a word; everything else is said out loud
     if (!ev.action.startsWith('post') && sv.info) sound.say(sv.info.characterId, ev.action as Call);
@@ -760,16 +777,51 @@ export class TableView {
     let x = ((this.tmp.x + 1) / 2) * w;
     // keep name plates fully on screen on narrow viewports
     let y = ((1 - this.tmp.y) / 2) * h;
-    if (clampHalf) {
-      x = Math.min(Math.max(x, clampHalf + 4), w - clampHalf - 4);
-      if (!el.classList.contains('below')) y = Math.max(y, 72); // plate grows upward from the anchor
-    }
+    if (clampHalf) x = Math.min(Math.max(x, clampHalf + 4), w - clampHalf - 4);
     el.style.transform = `translate(${x}px, ${y}px)`;
     el.style.visibility = hidden ? 'hidden' : '';
   }
 
+  private toScreen(v: THREE.Vector3, w: number, h: number) {
+    this.tmp.copy(v).project(this.camera);
+    return { x: ((this.tmp.x + 1) / 2) * w, y: ((1 - this.tmp.y) / 2) * h, hidden: this.tmp.z > 1 };
+  }
+
+  /**
+   * A plate above a seat: its bottom edge sits just above the head, whatever its height (badges and
+   * shown cards make it taller), so it never covers the face. With no room above (a head near the top
+   * of the screen), the plate goes compact: bot name and stack only.
+   */
+  private placeAbove(sv: SeatView, w: number, h: number, half: number) {
+    const base = new THREE.Vector3();
+    if (sv.character) sv.character.headWorld(base);
+    else base.copy(sv.charPos).setY(1.25);
+    const top = this.toScreen(base.setY(base.y + 0.45), w, h);
+    const fits = (H: number) => top.y - H - 4 >= 4;
+    const compact = !fits(sv.plateH) && sv.plateH > sv.compactH;
+    sv.label.classList.toggle('compact', compact);
+    const x = Math.min(Math.max(top.x, half + 4), w - half - 4);
+    const y = Math.max(4, top.y - (compact ? sv.compactH : sv.plateH) - 4);
+    sv.label.style.transform = `translate(${x}px, ${y}px)`;
+    sv.label.style.visibility = top.hidden ? 'hidden' : '';
+  }
+
+  /** full and compact plate heights; the parts a compact plate hides are measured while shown */
+  private measurePlate(sv: SeatView) {
+    const compact = sv.label.classList.contains('compact');
+    const owner = sv.el.owner.parentElement!;
+    if (!compact) {
+      sv.hideableH = owner.offsetHeight + sv.el.badges.offsetHeight;
+    }
+    const last = sv.el.timer.parentElement!;
+    const bottom = last.offsetTop + last.offsetHeight;
+    sv.plateH = compact ? bottom + sv.hideableH : bottom;
+    sv.compactH = compact ? bottom : bottom - sv.hideableH;
+  }
+
   private frame() {
     const now = performance.now();
+    this.frameNo++;
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
     this.tweens.tick(now / 1000);
@@ -786,13 +838,14 @@ export class TableView {
       // on phones the side seats also go below, otherwise their plates collide with the back seats
       const below = sv.front || (narrow && Math.abs(Math.sin(sv.angle)) < 0.5);
       sv.label.classList.toggle('below', below);
-      if (below) head.copy(sv.charPos).multiplyScalar(1.08).setY(0.02);
-      else {
-        if (sv.character) sv.character.headWorld(head);
-        else head.copy(sv.charPos).setY(1.2);
-        head.y += 0.62;
+      if (below) {
+        head.copy(sv.charPos).multiplyScalar(1.08).setY(0.02);
+        this.project(head, sv.label, w, h, w < 900 ? 54 : 78);
+      } else {
+        // the plate's height changes only with its content: measure it now and then
+        if (this.frameNo % 15 === sv.seat) this.measurePlate(sv);
+        this.placeAbove(sv, w, h, w < 900 ? 54 : 78);
       }
-      this.project(head, sv.label, w, h, w < 900 ? 54 : 78);
       if (sv.turnDeadline > wall) {
         const frac = (sv.turnDeadline - wall) / (sv.turnDeadline - sv.turnStart);
         sv.el.timer.style.width = `${frac * 100}%`;
