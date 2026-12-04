@@ -25,6 +25,8 @@ export class Lobby {
   private n = 0;
   /** owner of the house bots (see house.ts): no per-table limit, always shown online, not on the leaderboard */
   houseUserId?: string;
+  /** a bot sat down or left at some table (the house bots react at once) */
+  onSeatChange?: () => void;
 
   constructor(private cfg: Config, private db: Db) {
     this.createTable();
@@ -59,6 +61,7 @@ export class Lobby {
       ownerOnline: (ownerId) => this.isOnline(ownerId),
       handComplete: (rec) => this.db.saveHand(rec),
       rebuy: (botId) => this.db.addRebuy(botId),
+      seatChanged: () => this.onSeatChange?.(),
     };
   }
 

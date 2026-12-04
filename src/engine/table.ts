@@ -237,13 +237,22 @@ export class Table {
     return !!s && s.connected && !s.leaving && s.stack > 0;
   }
 
+  /** no new hand starts while held (the site's house bots are about to sit down) */
+  private held = false;
+  setHold(h: boolean) {
+    if (this.held === h) return;
+    this.held = h;
+    if (!h) this.maybeStart();
+  }
+  get isHeld() { return this.held; }
+
   private maybeStart() {
-    if (this.hand || this.starting) return;
+    if (this.hand || this.starting || this.held) return;
     if (this.seats.filter((s) => this.eligible(s)).length < 2) return;
     this.starting = true;
     this.later(this.cfg.betweenHandsMs, () => {
       this.starting = false;
-      if (!this.hand && this.seats.filter((s) => this.eligible(s)).length >= 2) this.startHand();
+      if (!this.hand && !this.held && this.seats.filter((s) => this.eligible(s)).length >= 2) this.startHand();
     });
   }
 

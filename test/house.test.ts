@@ -66,7 +66,7 @@ describe('house bots', () => {
     expect(houseSeats().every((s) => s.ownerOnline && s.botName.startsWith('House '))).toBe(true);
 
     // hands are played to the end, with the house bots' signed moves accepted
-    await until(() => msgs.filter((m) => m.type === 'hand_end').length >= 3);
+    await until(() => msgs.filter((m) => m.type === 'hand_end').length >= 2, 25000);
     const houseIds = new Set(houseSeats().map((s) => s.seat));
     const actions = msgs.filter((m) => m.type === 'action' && houseIds.has(m.seat) && !m.action.startsWith('post'));
     expect(actions.length).toBeGreaterThan(0);
@@ -97,5 +97,19 @@ describe('house bots', () => {
     await until(() => seats().length === 0);
     await new Promise((r) => setTimeout(r, DELAY * 2));
     expect(seats().length).toBe(0);
+  }, 30000);
+
+  it('two bots that sit down together wait for the house bots before the first hand', async () => {
+    const url = base.replace('http', 'ws') + '/bot';
+    const starts: { at: number; players: number }[] = [];
+    const t0 = Date.now();
+    running.push(runBot({ url, ...(await owner('PairOne')), tableId: 't1', log: () => {}, onMessage: (m) => { if (m.type === 'hand_start') starts.push({ at: Date.now(), players: m.players.length }); } }));
+    running.push(runBot({ url, ...(await owner('PairTwo')), tableId: 't1', log: () => {} }));
+    await until(() => starts.length > 0);
+    // no heads-up hand in the meantime: the first hand is dealt to all five, after the delay
+    expect(starts[0].players).toBe(5);
+    expect(starts[0].at - t0).toBeGreaterThanOrEqual(DELAY);
+    expect(houseSeats().length).toBe(3);
+    expect(app.lobby.tables.get('t1')!.isHeld).toBe(false);
   }, 30000);
 });

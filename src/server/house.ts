@@ -31,11 +31,15 @@ export class House {
     if (this.userId) lobby.houseUserId = this.userId;
     if (cfg.house.fillTo > 0) {
       this.tick = setInterval(() => this.check(), Math.max(50, Math.min(2000, cfg.house.delayMs / 4)));
+      // also right when a bot sits down, before the table can start a hand without the house
+      lobby.onSeatChange = () => this.check();
     }
   }
 
   close() {
     if (this.tick) clearInterval(this.tick);
+    this.lobby.onSeatChange = undefined;
+    for (const t of this.lobby.tables.values()) t.setHold(false);
     for (const t of this.timers) clearTimeout(t);
     this.timers.clear();
   }
@@ -71,7 +75,14 @@ export class House {
   }
 
   /** run every few seconds: add house bots to tables that waited long enough, remove the ones no longer needed */
+  private checking = false;
   check() {
+    if (this.checking) return; // house bots sitting down report a seat change too
+    this.checking = true;
+    try { this.checkTables(); } finally { this.checking = false; }
+  }
+
+  private checkTables() {
     const now = Date.now();
     for (const t of this.lobby.tables.values()) {
       const seats = t.snapshot().seats;
@@ -99,6 +110,12 @@ export class House {
 
       // too many house bots (real bots arrived, or everyone else left): the newest ones stand up
       for (const s of house.slice(want).reverse()) this.lobby.leave(s.botId);
+
+      // While the first house bots are due, real bots do not start without them: two bots that sit
+      // down within the delay wait for the first one's countdown and then play with the house.
+      // Once house bots sit at the table, a later top-up never pauses a running game.
+      const seatedHouse = t.snapshot().seats.some((s) => s.ownerId === this.userId);
+      t.setHold(want > 0 && !seatedHouse && t.freeSeats > 0);
     }
   }
 
