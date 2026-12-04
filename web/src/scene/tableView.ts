@@ -6,6 +6,7 @@ import { ModelCharacter } from '../characters/modelCharacter';
 import { Tweens, easeInOutCubic } from '../util/tween';
 import { cardBackMaterial, cardEdgeMaterial, cardFaceMaterial, dealerButtonMaterials, feltTexture, isRed, rankLabel, suitGlyph } from './textures';
 import { makeChipPile } from './chips';
+import { sound, type Call } from '../audio/sound';
 
 const RX = 2.4;
 const RZ = 1.35;
@@ -380,6 +381,14 @@ export class TableView {
     }
   }
 
+  private actionSound(sv: SeatView, ev: Extract<WatchEvent, { type: 'action' }>) {
+    if (ev.timeout) sound.fx('timeout');
+    const fx = { post_sb: 'chips', post_bb: 'chips', check: 'check', call: 'chips', bet: 'chips', raise: 'chips', allin: 'allin', fold: 'fold' } as const;
+    sound.fx(fx[ev.action], ev.timeout ? 0.35 : 0);
+    // blinds are posted without a word; everything else is said out loud
+    if (!ev.action.startsWith('post') && sv.info) sound.say(sv.info.characterId, ev.action as Call);
+  }
+
   private hideShowdown() {
     this.showdown.classList.add('hidden');
     this.showdownHand = 0;
@@ -532,6 +541,13 @@ export class TableView {
         this.showShowdown(ev);
         break;
       case 'hand_end':
+        if (this.active) {
+          sound.fx('win', 0.5);
+          // a showdown winner cheers; a pot won without a showdown is just raked in
+          const w = ev.handId === this.showdownHand ? ev.pots[0]?.winners[0] : undefined;
+          const ch = w !== undefined ? this.seats[w.seat]?.info?.characterId : undefined;
+          if (ch) setTimeout(() => sound.say(ch, 'win'), 900);
+        }
         this.markShowdownWinners(ev);
         void this.onHandEnd(ev);
         break;
@@ -565,6 +581,7 @@ export class TableView {
       this.refreshSeat(sv);
     }
     for (const sv of this.seats) if (!sv.inHand && sv.info) sv.label.classList.add('out');
+    if (this.active) sound.fx('shuffle');
     // deal two rounds, starting left of the button
     const order = ev.players.map((p) => p.seat).sort((a, b) => ((a - ev.button + 5) % 6) - ((b - ev.button + 5) % 6));
     let d = 0.5;
@@ -575,6 +592,7 @@ export class TableView {
         const to = sv.cardPos.clone().add(new THREE.Vector3(r === 0 ? -0.16 : 0.16, r * 0.006, 0));
         sv.cards.push(m);
         void this.dealTo(m, to, Math.PI + (r === 0 ? 0.07 : -0.07), false, d);
+        if (this.active) sound.fx('deal', d + 0.6);
         d += 0.09;
       }
     }
@@ -641,6 +659,7 @@ export class TableView {
     let cls = ev.action === 'fold' ? 'fold' : ev.action === 'allin' ? 'allin' : ev.action === 'raise' || ev.action === 'bet' ? 'raise' : 'neutral';
     if (ev.timeout) { text = 'TIMEOUT · ' + text; cls = 'bad'; }
     this.flash(sv, text, cls, ev.action.startsWith('post') ? 1.2 : 2);
+    if (this.active) this.actionSound(sv, ev);
     this.showLast(sv, ev.action.startsWith('post') && !ev.timeout ? `${text} ${fmt(ev.amount)}` : text, cls);
 
     if (ev.action === 'fold') {
@@ -682,6 +701,7 @@ export class TableView {
       this.board.push(m);
       const to = new THREE.Vector3(-0.72 + idx * 0.36, CARD_Y, -0.12);
       void this.dealTo(m, to, Math.PI, true, i * 0.15);
+      if (this.active) sound.fx('deal', i * 0.15);
     });
   }
 

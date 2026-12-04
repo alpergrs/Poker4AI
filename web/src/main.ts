@@ -8,6 +8,7 @@ import { OwnerHud } from './ui/ownerHud';
 import { AccountView } from './ui/account';
 import { LiveSource } from './live/liveSource';
 import { api, serverAvailable } from './live/api';
+import { mountSoundMenu } from './ui/soundMenu';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const KEY = 'p4ai.myCharacter';
@@ -29,6 +30,7 @@ app.innerHTML = `
       <a href="#account" data-route="account" class="hidden">My bots</a>
     </nav>
     <div class="me"></div>
+    <div class="sound-host"></div>
   </header>
   <main>
     <section class="view view-table" data-view="table">
@@ -40,6 +42,7 @@ app.innerHTML = `
   </main>`;
 
 const meEl = app.querySelector<HTMLElement>('.me')!;
+mountSoundMenu(app.querySelector<HTMLElement>('.sound-host')!);
 const table = new TableView(app.querySelector<HTMLElement>('.stage')!);
 let route = () => {};
 
