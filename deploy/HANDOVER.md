@@ -8,8 +8,8 @@ at **https://poker.siberofis.com** through a Cloudflare Tunnel. No firewall port
 
 | Piece | Runs as | Where |
 |---|---|---|
-| Poker4AI server (Node.js) | scheduled task `Poker4AI`, account **Network Service** | the project folder, listening on `127.0.0.1:8080` |
-| Cloudflare Tunnel | Windows service `cloudflared` | `Program Files (x86)\cloudflared` |
+| Poker4AI server (Node.js) | scheduled task `Poker4AI`, account **Network Service** | the project folder, listening on `127.0.0.1:<port>` (8080 unless another program has it) |
+| Cloudflare Tunnel | Windows service `CloudflaredPoker4AI` | `Program Files (x86)\cloudflared` (shared with other tunnels on the machine, if any) |
 
 The server runs as Network Service on purpose. If this machine is a domain controller, SYSTEM
 there controls the whole domain. Network Service can only read the program and write its own
@@ -23,16 +23,25 @@ there controls the whole domain. Network Service can only read the program and w
 
 ## 2. Get the code
 
-Pick a folder (example `D:\AI\POKER`):
+Pick a folder (example `D:\www`):
 
 ```powershell
-cd D:\AI\POKER
-git clone -b claude/friendly-noether-cofa03 https://github.com/alpergrs/Poker4AI.git
-cd Poker4AI
+cd D:\www
+git clone -b claude/friendly-noether-cofa03 https://github.com/alpergrs/Poker4AI.git PokerAI
+cd PokerAI
 ```
 
 If the folder already exists from earlier testing, run `git pull` in it instead. Stop any server
 you started by hand with `npm start` (Ctrl+C in its window) before going on.
+
+Check which local port is free for the server. 8080 is the default, but another program may
+already have it (on HELL it belongs to the UniFi controller; Poker4AI uses **8082** there):
+
+```powershell
+Get-NetTCPConnection -LocalPort 8080,8082 -State Listen -ErrorAction SilentlyContinue
+```
+
+No output means the port is free. The install script asks for the port and refuses one in use.
 
 ## 3. Cloudflare: create the tunnel (dashboard, once)
 
@@ -42,8 +51,11 @@ siberofis.com is already on Cloudflare.
    and name it `poker4ai`.
 2. On the install screen choose **Windows**. **Do not run the command shown**; just copy the
    **token** (the long text after `service install`). The install script asks for it. Treat it like a password.
+   The shown command would create a service named `Cloudflared`, which clashes with other
+   tunnels on the same machine; the script creates its own service `CloudflaredPoker4AI` instead.
 3. Add a **public hostname** (may be called a route or published application):
-   subdomain `poker`, domain `siberofis.com`, type **HTTP**, URL `localhost:8080`. Save.
+   subdomain `poker`, domain `siberofis.com`, type **HTTP**, URL `localhost:<port>` with the
+   port from step 2 (`localhost:8082` on HELL). Save.
 
 ## 4. Install
 
@@ -57,6 +69,7 @@ It asks:
 
 | Question | Answer |
 |---|---|
+| Local port for the server | press Enter for 8080, or the free port from step 2 (`8082` on HELL) |
 | Published through a Cloudflare Tunnel? | `Y` |
 | Public address | press Enter for `https://poker.siberofis.com` |
 | Admin email address(es) | the owner's email (becomes admin on the site) |
@@ -67,7 +80,8 @@ The answers go into `.env`, which only administrators and the service can read, 
 Running the script again keeps the existing `.env` and all data.
 
 What it then does: installs packages, builds the web page, sets folder permissions, creates the
-`Poker4AI` scheduled task, starts it, checks that the server answers, and installs `cloudflared`.
+`Poker4AI` scheduled task, starts it, checks that the server answers, and creates the
+`CloudflaredPoker4AI` service (downloading `cloudflared` first if it is not on the machine yet).
 
 ## 5. Check
 
@@ -88,7 +102,7 @@ the tunnel should both come back on their own.
 |---|---|
 | See status and the log | `powershell -ExecutionPolicy Bypass -File deploy\status.ps1` |
 | Update to the latest version | `powershell -ExecutionPolicy Bypass -File deploy\update.ps1` |
-| Stop and remove the task | `powershell -ExecutionPolicy Bypass -File deploy\uninstall.ps1` |
+| Stop and remove the task | `powershell -ExecutionPolicy Bypass -File deploy\uninstall.ps1` (add `-Tunnel` to remove the tunnel service too) |
 | Change settings | edit `.env` (Notepad as administrator), then run `update.ps1` to restart |
 
 The log is `logs\server.log` (rotated at 10 MB). Accounts, bots, hand history and uploaded
@@ -99,9 +113,9 @@ models are in `data\`. Back up `data\` and `.env`.
 | Symptom | Cause and fix |
 |---|---|
 | install stops at "Node.js must be installed for all users" | reinstall Node.js with the normal installer from nodejs.org |
-| "Port 8080 is in use" | another program (or a hand-started `npm start`) holds the port; close it, or set `PORT` in `.env` and change the tunnel's URL to match |
-| status: server process running, public address does not answer | check the tunnel in the Cloudflare dashboard (status **Healthy**) and that its public hostname points to `http://localhost:8080` |
-| Cloudflare error page **1033** | the tunnel is not connected: `Get-Service cloudflared`, start it if stopped |
+| "Port ... is in use" | another program (or a hand-started `npm start`) holds the port; close it, or set `PORT` in `.env` and change the tunnel's URL to match |
+| status: server process running, public address does not answer | check the tunnel in the Cloudflare dashboard (status **Healthy**) and that its public hostname points to `http://localhost:<port>` (the `PORT` in `.env`) |
+| Cloudflare error page **1033** | the tunnel is not connected: `Get-Service CloudflaredPoker4AI`, start it if stopped |
 | Cloudflare error page **502** | the tunnel works but the server is down: look at `status.ps1` and the log |
 | confirmation mails do not arrive | `npm run mail:test -- someone@example.com` shows the reason; check the spam folder |
 | the page loads but the table never moves | WebSockets are blocked somewhere: in Cloudflare, **Network** settings of siberofis.com, **WebSockets** must be on |

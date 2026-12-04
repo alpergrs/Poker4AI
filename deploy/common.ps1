@@ -4,6 +4,9 @@ $ErrorActionPreference = 'Stop'
 $Root     = Split-Path -Parent $PSScriptRoot
 $TaskName = 'Poker4AI'
 $EnvFile  = Join-Path $Root '.env'
+# The tunnel gets its own Windows service, so it can live next to other cloudflared
+# services on the same machine ("cloudflared service install" always uses the name Cloudflared).
+$TunnelService = 'CloudflaredPoker4AI'
 
 # Well-known SIDs, so the scripts work on Windows in any language
 $SidNetworkService = 'S-1-5-20'
@@ -42,6 +45,18 @@ function Get-EnvValue($name, $default) {
 }
 
 function Get-Port { [int](Get-EnvValue 'PORT' '8080') }
+
+function Test-PortInUse([int]$port) {
+    [bool](Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
+}
+
+# cloudflared.exe, if installed (the MSI puts it in Program Files (x86))
+function Get-CloudflaredExe {
+    $candidates = @("${env:ProgramFiles(x86)}\cloudflared\cloudflared.exe", "$env:ProgramFiles\cloudflared\cloudflared.exe")
+    $cmd = Get-Command cloudflared -ErrorAction SilentlyContinue
+    if ($cmd) { $candidates += $cmd.Source }
+    $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+}
 
 # The server's node.exe processes started from this folder
 function Get-ServerProcesses {

@@ -30,6 +30,14 @@ if (Test-Path $EnvFile) {
     Copy-Item (Join-Path $Root '.env.example') $EnvFile
     $lines = Get-Content $EnvFile
 
+    $port = Read-Host 'Local port for the server [8080]'
+    if (-not $port) { $port = '8080' }
+    while (-not ($port -match '^\d+$') -or (Test-PortInUse ([int]$port))) {
+        if ($port -match '^\d+$') { Warn "Port $port is already in use by another program on this machine." } else { Warn 'Please type a number.' }
+        $port = Read-Host 'Another port'
+    }
+    $lines = $lines -replace '^PORT=.*$', "PORT=$port"
+
     $tunnel = (Read-Host 'Will it be published through a Cloudflare Tunnel at https://poker.siberofis.com? (Y/n)')
     if ($tunnel -notmatch '^[nN]') {
         $publicUrl = Read-Host 'Public address [https://poker.siberofis.com]'
@@ -37,6 +45,9 @@ if (Test-Path $EnvFile) {
         $lines = $lines -replace '^PUBLIC_URL=.*$', "PUBLIC_URL=$publicUrl"
         $lines += 'HOST=127.0.0.1'
         $lines += 'TRUST_PROXY=1'
+        Warn "The tunnel's public hostname must point to http://localhost:$port"
+    } else {
+        $lines = $lines -replace '^PUBLIC_URL=.*$', "PUBLIC_URL=http://localhost:$port"
     }
     $admins = Read-Host 'Admin email address(es), comma separated'
     $lines = $lines -replace '^ADMIN_EMAILS=.*$', "ADMIN_EMAILS=$admins"
@@ -70,7 +81,7 @@ Ok 'Network Service can read the program and write data\ and logs\'
 Say "Scheduled task '$TaskName' (starts with Windows, runs as Network Service)"
 Stop-Server
 $port = Get-Port
-if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) {
+if (Test-PortInUse $port) {
     Fail "Port $port is in use by another program. Close it (a server started with npm start?) or set another PORT in .env, then run this again."
 }
 $action    = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c `"$Root\deploy\run-server.cmd`"" -WorkingDirectory $Root
@@ -84,26 +95,37 @@ Start-ScheduledTask -TaskName $TaskName
 if (Test-Health) { Ok "server is up on port $port" } else { Show-LogTail; Fail 'the server did not answer: see the log above' }
 
 # ---------------------------------------------------------------- 6. Cloudflare Tunnel (optional)
-Say 'Cloudflare Tunnel'
-if (Get-Service -Name cloudflared -ErrorAction SilentlyContinue) {
-    Ok 'cloudflared service already installed'
+Say "Cloudflare Tunnel (Windows service '$TunnelService')"
+if (Get-Service -Name $TunnelService -ErrorAction SilentlyContinue) {
+    Ok "service '$TunnelService' already installed"
 } else {
-    $answer = Read-Host 'Install the Cloudflare Tunnel service now? You need the tunnel token from the Cloudflare dashboard. (y/N)'
+    $answer = Read-Host "Install the Cloudflare Tunnel service now? You need the token of a tunnel whose public hostname points to http://localhost:$port (y/N)"
     if ($answer -match '^[yY]') {
-        $msi = Join-Path $env:TEMP 'cloudflared-windows-amd64.msi'
-        Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.msi' -OutFile $msi
-        $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn') -Wait -PassThru
-        if ($p.ExitCode -ne 0) { Fail "cloudflared installer failed (exit code $($p.ExitCode))" }
-        $exe = @("${env:ProgramFiles(x86)}\cloudflared\cloudflared.exe", "$env:ProgramFiles\cloudflared\cloudflared.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-        if (-not $exe) { Fail 'cloudflared.exe not found after installing' }
+        $exe = Get-CloudflaredExe
+        if ($exe) {
+            Ok "cloudflared found: $exe"
+        } else {
+            Say 'Downloading and installing cloudflared'
+            $msi = Join-Path $env:TEMP 'cloudflared-windows-amd64.msi'
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.msi' -OutFile $msi
+            $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn') -Wait -PassThru
+            if ($p.ExitCode -ne 0) { Fail "cloudflared installer failed (exit code $($p.ExitCode))" }
+            $exe = Get-CloudflaredExe
+            if (-not $exe) { Fail 'cloudflared.exe not found after installing' }
+        }
         $tok = Read-Host 'Tunnel token (input hidden)' -AsSecureString
         $plainTok = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($tok))
-        & $exe service install $plainTok
+        if (-not $plainTok) { Fail 'no token given' }
+        # Same service definition as "cloudflared service install" creates, under our own name.
+        New-Service -Name $TunnelService -DisplayName 'Cloudflare Tunnel (Poker4AI)' -Description 'Cloudflare Tunnel that publishes Poker4AI (deploy\install.ps1)' `
+            -BinaryPathName "`"$exe`" tunnel run --token $plainTok" -StartupType Automatic | Out-Null
         $plainTok = $null
-        if ($LASTEXITCODE -ne 0) { Fail 'cloudflared service install failed' }
-        Ok 'cloudflared installed and running as a service'
+        # restart the tunnel if it ever crashes (5 s pause, counter resets after a day)
+        Run sc.exe @('failure', $TunnelService, 'reset=', '86400', 'actions=', 'restart/5000/restart/5000/restart/5000') | Out-Null
+        Start-Service -Name $TunnelService
+        Ok "service '$TunnelService' installed and started"
     } else {
-        Warn 'skipped: install it later with this script, or with the command the Cloudflare dashboard shows'
+        Warn 'skipped: run this script again to install it later'
     }
 }
 

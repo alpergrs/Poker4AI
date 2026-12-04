@@ -13,8 +13,8 @@ try {
     $r = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/health" -TimeoutSec 3
     Ok "answers on port ${port}: version $($r.version)"
 } catch { Warn "no answer on port $port" }
-$cf = Get-Service -Name cloudflared -ErrorAction SilentlyContinue
-if ($cf) { Ok "cloudflared service: $($cf.Status)" } else { Warn 'cloudflared service not installed' }
+$cf = Get-Service -Name $TunnelService -ErrorAction SilentlyContinue
+if ($cf) { Ok "tunnel service ${TunnelService}: $($cf.Status)" } else { Warn "tunnel service $TunnelService not installed" }
 $public = Get-EnvValue 'PUBLIC_URL' ''
 if ($public -like 'https://*') {
     try {
