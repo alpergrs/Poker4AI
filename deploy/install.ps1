@@ -80,7 +80,14 @@ foreach ($d in 'data', 'logs') { Run icacls @((Join-Path $Root $d), '/grant', "*
 # (Windows re-checks inheritance in the whole tree below: slow on a big folder, but harmless)
 $parent = Split-Path -Parent $Root
 while ($parent -and (Split-Path -Parent $parent)) {
-    Run icacls @($parent, '/grant', "*${SidNetworkService}:(RA)") | Out-Null
+    $has = (Get-Acl $parent).Access | Where-Object {
+        $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -eq $SidNetworkService -and
+        ($_.FileSystemRights -band [Security.AccessControl.FileSystemRights]::ReadAttributes)
+    }
+    if (-not $has) {
+        Say "Letting the service account see $parent (can take a while)"
+        Run icacls @($parent, '/grant', "*${SidNetworkService}:(RA)") | Out-Null
+    }
     $parent = Split-Path -Parent $parent
 }
 Ok 'Network Service can read the program and write data\ and logs\'
