@@ -4,9 +4,6 @@ $ErrorActionPreference = 'Stop'
 $Root     = Split-Path -Parent $PSScriptRoot
 $TaskName = 'Poker4AI'
 $EnvFile  = Join-Path $Root '.env'
-# The tunnel gets its own Windows service, so it can live next to other cloudflared
-# services on the same machine ("cloudflared service install" always uses the name Cloudflared).
-$TunnelService = 'CloudflaredPoker4AI'
 
 # Well-known SIDs, so the scripts work on Windows in any language
 $SidNetworkService = 'S-1-5-20'
@@ -45,6 +42,11 @@ function Get-EnvValue($name, $default) {
 }
 
 function Get-Port { [int](Get-EnvValue 'PORT' '8080') }
+
+# The tunnel gets its own Windows service, so it can live next to other cloudflared services on
+# the same machine ("cloudflared service install" always uses the name Cloudflared). If the public
+# hostname was added to a tunnel that already runs here, TUNNEL_SERVICE in .env names that service.
+$TunnelService = Get-EnvValue 'TUNNEL_SERVICE' 'CloudflaredPoker4AI'
 
 function Test-PortInUse([int]$port) {
     [bool](Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)

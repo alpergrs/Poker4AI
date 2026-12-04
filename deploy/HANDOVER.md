@@ -57,6 +57,14 @@ siberofis.com is already on Cloudflare.
    subdomain `poker`, domain `siberofis.com`, type **HTTP**, URL `localhost:<port>` with the
    port from step 2 (`localhost:8082` on HELL). Save.
 
+**Alternative without a new tunnel.** If this machine already runs a tunnel that is managed from
+the dashboard (created with a token, not with a local `config.yml`), you can add the public
+hostname `poker` / `siberofis.com` / HTTP / `localhost:<port>` to that tunnel instead. Then no
+token and no new service are needed: answer `N` to the tunnel question of the install script and
+put the name of that tunnel's Windows service into `.env`, for example `TUNNEL_SERVICE=Cloudflared`,
+so that `status.ps1` watches the right service. The trade-off: stopping that service also takes
+Poker4AI offline.
+
 ## 4. Install
 
 In the project folder, in PowerShell as administrator:

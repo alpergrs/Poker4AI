@@ -114,6 +114,8 @@ Say "Cloudflare Tunnel (Windows service '$TunnelService')"
 if (Get-Service -Name $TunnelService -ErrorAction SilentlyContinue) {
     Ok "service '$TunnelService' already installed"
 } else {
+    Write-Host '    If the public hostname was added to a tunnel that already runs on this machine, answer N and put'
+    Write-Host '    TUNNEL_SERVICE=<name of that Windows service> into .env instead.'
     $answer = Read-Host "Install the Cloudflare Tunnel service now? You need the token of a tunnel whose public hostname points to http://localhost:$port (y/N)"
     if ($answer -match '^[yY]') {
         $exe = Get-CloudflaredExe
