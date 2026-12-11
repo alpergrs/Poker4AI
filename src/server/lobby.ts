@@ -1,4 +1,4 @@
-import type { BotServerMsg, LeaderRow, TableSummary, WatchEvent } from '../../shared/protocol';
+import type { BotServerMsg, LeaderRow, RailPerson, TableSummary, WatchEvent } from '../../shared/protocol';
 import { Table, type BotIdentity, type HandRecord, type TableHooks } from '../engine/table';
 import type { Config } from './config';
 import type { BotRow, Db } from './db';
@@ -64,6 +64,7 @@ export class Lobby {
     if (!to) return;
     t.close();
     this.tables.delete(id);
+    this.railSent.delete(id);
     this.seated.delete(id);
     const ws = [...(this.watchers.get(id) ?? [])];
     this.watchers.delete(id);
@@ -73,6 +74,39 @@ export class Lobby {
   /** a private event to one account's pages that watch this table */
   toUser(tableId: string, userId: string, ev: WatchEvent) {
     for (const w of this.watchers.get(tableId) ?? []) if (w.userId === userId) w.send(ev);
+  }
+
+  // ------------------------------------------------------------------ the rail (people tables)
+  private railSent = new Map<string, string>();
+
+  /** signed-in people watching a people table without sitting at it (they have played or opened Play) */
+  railOf(tableId: string): RailPerson[] {
+    const t = this.tables.get(tableId);
+    if (!t || t.room !== 'people') return [];
+    const seated = new Set(t.snapshot().seats.map((s) => s.ownerId));
+    const out = new Map<string, RailPerson>();
+    for (const w of this.watchers.get(tableId) ?? []) {
+      if (!w.userId || seated.has(w.userId) || out.has(w.userId)) continue;
+      const p = this.db.player(w.userId);
+      const b = p && this.db.bot(p.bot_id);
+      const u = this.db.userById(w.userId);
+      if (b && u) out.set(w.userId, { userId: u.id, name: u.name, characterId: b.character_id, variant: b.variant });
+      if (out.size >= 12) break;
+    }
+    return [...out.values()];
+  }
+
+  /** tell a people table's spectators when its rail changed */
+  refreshRail(tableId?: string) {
+    if (this.closed) return;
+    for (const t of tableId ? [this.tables.get(tableId)] : this.tables.values()) {
+      if (!t || t.room !== 'people') continue;
+      const people = this.railOf(t.id);
+      const key = JSON.stringify(people);
+      if (this.railSent.get(t.id) === key) continue;
+      this.railSent.set(t.id, key);
+      this.publish(t.id, { type: 'rail', people });
+    }
   }
 
   /** a private event to all of one account's pages */
@@ -100,7 +134,10 @@ export class Lobby {
         this.onHandComplete?.(rec);
       },
       rebuy: (botId) => this.db.addRebuy(botId),
-      seatChanged: () => { for (const f of this.seatListeners) f(); },
+      seatChanged: () => {
+        this.refreshRail(tableId);
+        for (const f of this.seatListeners) f();
+      },
     };
   }
 
@@ -113,7 +150,9 @@ export class Lobby {
     return [...this.tables.values()].map((t) => t.summary());
   }
 
+  private closed = false;
   closeAll() {
+    this.closed = true;
     for (const t of this.tables.values()) t.close();
   }
 
@@ -226,6 +265,7 @@ export class Lobby {
   refreshBot(b: BotRow) {
     const id = this.identity(b); // includes a rotated secret
     this.tableOf(b.id)?.updateIdentity(b.id, { ...id, modelUrl: id.modelUrl });
+    if (b.kind === 'player') this.refreshRail();
   }
 
   // ------------------------------------------------------------------ spectators & presence
@@ -235,10 +275,16 @@ export class Lobby {
 
   watch(conn: WatchConn, tableId: string) {
     const t = this.tables.get(tableId) ?? this.tables.get('t1')!;
+    const from = conn.tableId;
     this.watchers.get(conn.tableId)?.delete(conn);
     conn.tableId = t.id;
     this.watchers.get(t.id)!.add(conn);
     conn.send(t.snapshot());
+    if (t.room === 'people') conn.send({ type: 'rail', people: this.railOf(t.id) });
+    if (conn.userId) {
+      this.refreshRail(t.id);
+      if (from && from !== t.id) this.refreshRail(from);
+    }
     if (conn.userId) for (const ev of t.ownerCards(conn.userId)) conn.send(ev);
     this.onWatch?.(conn);
   }
@@ -257,6 +303,7 @@ export class Lobby {
 
   removeWatcher(conn: WatchConn) {
     this.watchers.get(conn.tableId)?.delete(conn);
+    if (conn.userId) this.refreshRail(conn.tableId);
     if (conn.userId) {
       const n = (this.ownerConns.get(conn.userId) ?? 1) - 1;
       if (n <= 0) {

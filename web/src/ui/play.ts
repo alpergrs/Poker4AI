@@ -7,7 +7,7 @@ import { fmt } from '../scene/tableView';
 type MyTurn = Extract<WatchEvent, { type: 'my_turn' }>;
 export interface PlayState {
   player: { botId: string; name: string; characterId: string; variant: number; chips: number; elo: number; nextMilestone: number; refills: number; hands: number };
-  seat: { tableId: string; tableName: string; seat: number } | null;
+  seat: { tableId: string; tableName: string; seat: number; leaving: boolean } | null;
   waitingFor: string | null;
   canRefill: boolean;
   refillInMs: number;
@@ -27,6 +27,7 @@ const STATUS: Record<string, string> = {
   disconnected: 'You were away too long, so you were stood up.',
   moving: 'Tables are being merged: you move to another table after this hand.',
   left: 'You stood up. Your chips are kept for next time.',
+  leaving: 'You stand up when this hand is over.',
 };
 
 export class PlayView {
@@ -133,7 +134,7 @@ export class PlayView {
         if (this.turn) this.setTurn(undefined);
         break;
       case 'my_status':
-        if (STATUS[ev.reason]) this.say(STATUS[ev.reason], ev.reason === 'left' || ev.reason === 'moving' ? '' : 'bad');
+        if (STATUS[ev.reason]) this.say(STATUS[ev.reason], ['left', 'leaving', 'moving'].includes(ev.reason) ? '' : 'bad');
         void this.refresh();
         break;
     }
@@ -153,10 +154,11 @@ export class PlayView {
 
   private async post(path: string, body: unknown = {}) {
     this.busy = true;
+    // clear the old note first: the server's status message for this click may arrive before its answer
+    this.note = '';
     this.render();
     try {
       this.state = await api<PlayState>(path, { body });
-      this.note = '';
     } catch (e) {
       this.say((e as Error).message, 'bad');
     } finally {
@@ -191,7 +193,10 @@ export class PlayView {
     const p = s.player;
     let action = '';
     let where = '';
-    if (s.seat) {
+    if (s.seat?.leaving) {
+      where = `At <b>${esc(s.seat.tableName)}</b>: standing up after this hand`;
+      action = `<button class="pc-btn pc-sit" title="Keep your seat">Stay</button>`;
+    } else if (s.seat) {
       where = `At <b>${esc(s.seat.tableName)}</b>, seat ${s.seat.seat + 1}`;
       action = `<button class="pc-btn pc-leave" title="You stand up when this hand is over; your chips are kept">Stand up</button>`;
     } else if (s.waitingFor) {

@@ -91,7 +91,7 @@ export class People {
         botId: b.id, name: u.name, characterId: b.character_id, variant: b.variant, chips, elo: p.elo,
         nextMilestone: p.next_milestone, refills: p.refills, hands: p.hands,
       },
-      seat: t && seat >= 0 ? { tableId: t.id, tableName: t.name, seat } : null,
+      seat: t && seat >= 0 ? { tableId: t.id, tableName: t.name, seat, leaving: t.isLeaving(b.id) } : null,
       waitingFor: this.waiting.get(u.id) ?? this.moving.get(u.id) ?? null,
       canRefill: !t && p.chips === 0 && refillInMs === 0,
       refillInMs,
@@ -127,10 +127,13 @@ export class People {
 
   leave(u: UserRow) {
     const { b } = this.ensure(u);
+    const seated = !!this.lobby.tableOf(b.id);
     this.waiting.delete(u.id);
     this.moving.delete(u.id);
     this.lobby.leave(b.id, 'left');
-    this.notify(u.id, 'left');
+    // seated and out of a hand: the table answers with 'left' at once; in a hand: after it
+    if (!seated) this.notify(u.id, 'left');
+    else if (this.lobby.tableOf(b.id)) this.notify(u.id, 'leaving');
   }
 
   refill(u: UserRow) {

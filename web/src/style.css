@@ -385,7 +385,7 @@ main { flex: 1; min-height: 0; position: relative; }
 .adm-table td:last-child { text-align: right; }
 
 /* ---------------------------------------------------------------- people tables (Play tab) */
-.play-card { position: absolute; left: 14px; top: 14px; z-index: 4; width: 270px; background: rgba(12, 15, 22, 0.93); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; font-size: 13px; box-shadow: 0 8px 30px rgba(0,0,0,0.35); }
+.play-card { position: absolute; right: 14px; top: 14px; z-index: 4; width: 270px; background: rgba(12, 15, 22, 0.93); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; font-size: 13px; box-shadow: 0 8px 30px rgba(0,0,0,0.35); }
 .pc-title { font-weight: 800; font-size: 15px; margin-bottom: 6px; }
 .pc-text { color: #c9ccd3; line-height: 1.5; margin: 0 0 10px; }
 .pc-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
@@ -439,3 +439,6 @@ main { flex: 1; min-height: 0; position: relative; }
   .act-bar { left: 8px; right: 8px; bottom: 8px; width: auto; }
   .view-table.playing:has(.act-bar:not(.hidden)) .owner-hud { bottom: 170px; }
 }
+.rail-label { position: absolute; left: 0; top: 0; font-size: 10.5px; font-weight: 700; color: #d8d4c8; background: rgba(12, 15, 22, 0.7); border-radius: 6px; padding: 1px 6px; white-space: nowrap; pointer-events: none; }
+/* the Play card sits top right: the last move and showdown go below it */
+.view-table.playing .side-info { top: max(30%, 250px); }

@@ -151,6 +151,28 @@ describe('people tables', () => {
     expect(ok.data.player).toMatchObject({ chips: 2000, nextMilestone: 4000, refills: 1 });
   });
 
+  it('shows people who watch without sitting on the rail, and says when a stand-up waits for the hand', async () => {
+    const r = await person('Rana');
+    await r.state(); // opening Play makes the person's seat identity
+    const pr = page(r, true);
+    await pr.open;
+    const rails = () => pr.seen.filter((e) => e.type === 'rail').map((e) => (e.type === 'rail' ? e.people.map((p) => p.name) : []));
+    await until(() => rails().at(-1)?.includes('Rana') === true);
+    await r.call('/api/play/sit', {});
+    await until(() => rails().at(-1)?.includes('Rana') === false);
+    // a hand with the house bots: standing up waits for it, then Rana is back on the rail
+    await until(() => app.lobby.tables.get('p1')!.currentHandId !== null);
+    const s = (await r.call('/api/play/leave', {})).data;
+    if (s.seat) {
+      expect(s.seat.leaving).toBe(true);
+      expect(pr.seen.some((e) => e.type === 'my_status' && e.reason === 'leaving')).toBe(true);
+    }
+    await until(() => rails().at(-1)?.includes('Rana') === true);
+    expect(pr.seen.some((e) => e.type === 'my_status' && e.reason === 'left')).toBe(true);
+    pr.ws.close();
+    await until(() => rails().length > 0 && !app.lobby.railOf('p1').some((p) => p.name === 'Rana'));
+  });
+
   it('seats people with house bots, takes their moves, keeps their chips, sits out the idle', async () => {
     const [a, b, c] = await Promise.all(['Ayla', 'Bora', 'Cem'].map(person));
     const pa = page(a, true);

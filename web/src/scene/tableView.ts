@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import type { SeatInfo, WatchEvent, ActionKind, HandSnapshot } from '../../../shared/protocol';
+import type { SeatInfo, WatchEvent, ActionKind, HandSnapshot, RailPerson } from '../../../shared/protocol';
 import { Character, CHAIR_SEAT_Y } from '../characters/character';
 import { ModelCharacter } from '../characters/modelCharacter';
 import { Tweens, easeInOutCubic } from '../util/tween';
@@ -14,6 +14,26 @@ const RZ = 1.35;
 const TABLE_Y = 0.78;
 const CARD_Y = TABLE_Y + 0.004;
 const SEAT_ANGLES = [120, 180, 240, 300, 0, 60].map((d) => (d * Math.PI) / 180);
+/** the rail: where people who watch a people table stand, at the back of the room (centre first) */
+const RAIL_SPOTS = [270, 254, 286, 238, 302, 222, 318, 206, 334, 262, 278, 246].map((d, i) => {
+  const a = (d * Math.PI) / 180;
+  const k = i < 9 ? 1 : 1.15;
+  return { angle: a, pos: new THREE.Vector3(Math.cos(a) * 6.8 * k, 0, Math.sin(a) * 5.6 * k) };
+});
+/** people walk around the table on this ellipse, outside the chairs */
+const WALK_RX = RX + 1.25;
+const WALK_RZ = RZ + 1.25;
+const WALK_SPEED = 1.3;
+
+interface RailFigure {
+  person: RailPerson;
+  character: Character;
+  label: HTMLDivElement;
+  spot: number;
+  path: THREE.Vector3[];
+  /** called when the walk ends (sitting down: the figure goes, the seated character shows) */
+  arrive?: () => void;
+}
 const CENTER = new THREE.Vector3(0, TABLE_Y, 0.1);
 const POT_POS = new THREE.Vector3(0, TABLE_Y, 0.42);
 const DEALER_POS = new THREE.Vector3(0, TABLE_Y + 0.5, -0.6);
@@ -86,6 +106,9 @@ export class TableView {
   private last = performance.now();
   private tmp = new THREE.Vector3();
   private frameNo = 0;
+  private rail = new Map<string, RailFigure>();
+  /** people who just stood up: where their chair was, so they walk from it */
+  private leftChair = new Map<string, { seat: number; at: number }>();
   handId = 0;
 
   constructor(private container: HTMLElement) {
@@ -323,6 +346,113 @@ export class TableView {
     sv.character = undefined;
   }
 
+  // ------------------------------------------------------------ the rail
+  private setRail(people: RailPerson[]) {
+    const now = new Map(people.map((p) => [p.userId, p]));
+    for (const [id, f] of this.rail) {
+      if (now.has(id)) {
+        const p = now.get(id)!;
+        if (p.characterId !== f.person.characterId || p.variant !== f.person.variant) this.removeRail(id); // drawn again below
+        continue;
+      }
+      // sat down at this table: walk to the chair, then the seated character takes over
+      const sv = this.seats.find((s) => s.info?.human && s.info.ownerId === id);
+      if (sv?.character) {
+        const seated = sv.character;
+        seated.object.visible = false;
+        f.path = this.walkPath(f.character.object.position, RAIL_SPOTS[f.spot].angle, sv.charPos, sv.angle);
+        f.arrive = () => { seated.object.visible = true; this.removeRail(id); };
+        f.spot = -1;
+      } else this.removeRail(id);
+    }
+    for (const p of people) {
+      if (this.rail.has(p.userId)) continue;
+      const used = new Set([...this.rail.values()].map((f) => f.spot));
+      const spot = RAIL_SPOTS.findIndex((_, i) => !used.has(i));
+      if (spot < 0) continue;
+      const c = new Character(p.characterId, p.variant, false);
+      c.object.traverse((o) => { o.castShadow = true; });
+      const label = document.createElement('div');
+      label.className = 'rail-label';
+      label.textContent = p.name;
+      this.labels.appendChild(label);
+      const f: RailFigure = { person: p, character: c, label, spot, path: [] };
+      const left = this.leftChair.get(p.userId);
+      this.leftChair.delete(p.userId);
+      const dest = RAIL_SPOTS[spot];
+      if (left && performance.now() - left.at < 6000) {
+        // just stood up: get out of the chair and walk to the back of the room
+        const sv = this.seats[left.seat];
+        c.object.position.copy(sv.charPos);
+        f.path = this.walkPath(sv.charPos, sv.angle, dest.pos, dest.angle);
+      } else {
+        c.object.position.copy(dest.pos);
+      }
+      c.object.rotation.y = Math.atan2(-c.object.position.x, -c.object.position.z);
+      this.scene.add(c.object);
+      this.rail.set(p.userId, f);
+    }
+  }
+
+  private removeRail(id: string) {
+    const f = this.rail.get(id);
+    if (!f) return;
+    this.scene.remove(f.character.object);
+    f.label.remove();
+    this.rail.delete(id);
+  }
+
+  /** from a chair (or rail spot) out to the walking ellipse, around it, and in to the target */
+  private walkPath(from: THREE.Vector3, fromAngle: number, to: THREE.Vector3, toAngle: number) {
+    let d = toAngle - fromAngle;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    const pts = [from.clone()];
+    const n = Math.max(1, Math.ceil(Math.abs(d) / 0.2));
+    for (let i = 0; i <= n; i++) pts.push(ellipsePoint(fromAngle + (d * i) / n, WALK_RX, WALK_RZ, 0));
+    pts.push(to.clone());
+    return pts;
+  }
+
+  private walkRail(dt: number) {
+    for (const f of [...this.rail.values()]) {
+      const o = f.character.object;
+      f.character.walking = f.path.length > 0;
+      let step = WALK_SPEED * dt;
+      while (f.path.length && step > 0) {
+        const target = f.path[0];
+        const dx = target.x - o.position.x;
+        const dz = target.z - o.position.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist <= step) {
+          o.position.set(target.x, 0, target.z);
+          f.path.shift();
+          step -= dist;
+          continue;
+        }
+        o.position.x += (dx / dist) * step;
+        o.position.z += (dz / dist) * step;
+        // turn smoothly toward where it walks
+        const want = Math.atan2(dx, dz);
+        let turn = want - o.rotation.y;
+        while (turn > Math.PI) turn -= Math.PI * 2;
+        while (turn < -Math.PI) turn += Math.PI * 2;
+        o.rotation.y += turn * Math.min(1, dt * 10);
+        step = 0;
+      }
+      if (!f.path.length) {
+        if (f.arrive) { const a = f.arrive; f.arrive = undefined; a(); continue; }
+        // stand facing the table
+        const want = Math.atan2(-o.position.x, -o.position.z);
+        let turn = want - o.rotation.y;
+        while (turn > Math.PI) turn -= Math.PI * 2;
+        while (turn < -Math.PI) turn += Math.PI * 2;
+        o.rotation.y += turn * Math.min(1, dt * 4);
+      }
+      f.character.update(dt);
+    }
+  }
+
   private clearSeat(seat: number) {
     const sv = this.seats[seat];
     this.removeCharacter(sv);
@@ -514,6 +644,8 @@ export class TableView {
         // a fresh picture of the table (first connect, reconnect, or switching tables)
         const present = new Set(ev.seats.map((s) => s.seat));
         for (const sv of this.seats) if (sv.info && !present.has(sv.seat)) this.clearSeat(sv.seat);
+        for (const id of [...this.rail.keys()]) this.removeRail(id);
+        this.leftChair.clear();
         ev.seats.forEach((s) => this.setSeat(s));
         this.clearTable();
         this.handId = 0;
@@ -525,8 +657,14 @@ export class TableView {
       case 'seat_update':
         this.setSeat(ev.seat);
         break;
-      case 'seat_leave':
+      case 'seat_leave': {
+        const info = this.seats[ev.seat]?.info;
+        if (info?.human) this.leftChair.set(info.ownerId, { seat: ev.seat, at: performance.now() });
         this.clearSeat(ev.seat);
+        break;
+      }
+      case 'rail':
+        this.setRail(ev.people);
         break;
       case 'presence':
         for (const sv of this.seats) if (sv.info?.ownerId === ev.ownerId) { sv.info.ownerOnline = ev.online; this.refreshSeat(sv); }
@@ -827,6 +965,7 @@ export class TableView {
     this.last = now;
     this.tweens.tick(now / 1000);
     for (const sv of this.seats) sv.character?.update(dt);
+    this.walkRail(dt);
     if (!this.active) return;
     this.controls.update();
 
@@ -861,6 +1000,13 @@ export class TableView {
         sv.betLabel.classList.remove('hidden');
         this.project(this.tmp.copy(sv.betPos).setY(TABLE_Y), sv.betLabel, w, h);
       } else sv.betLabel.classList.add('hidden');
+    }
+    for (const f of this.rail.values()) {
+      f.character.headWorld(head);
+      head.y += 0.3;
+      const p = this.toScreen(head, w, h);
+      f.label.style.transform = `translate(calc(${p.x}px - 50%), calc(${p.y}px - 100%))`;
+      f.label.style.visibility = p.hidden ? 'hidden' : '';
     }
     if (this.potAmount > 0) {
       this.potLabel.textContent = 'Pot ' + fmt(this.potAmount);

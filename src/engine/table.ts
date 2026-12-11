@@ -106,6 +106,12 @@ export class Table {
     return this.seats.findIndex((s) => s?.id.botId === botId);
   }
 
+  /** stands up when the current hand is over */
+  isLeaving(botId: string) {
+    const i = this.seatOf(botId);
+    return i >= 0 && !!this.seats[i]!.leaving;
+  }
+
   get playerCount() { return this.seats.filter(Boolean).length; }
   /** people seated (not bots) */
   get peopleCount() { return this.seats.filter((s) => s?.id.human).length; }

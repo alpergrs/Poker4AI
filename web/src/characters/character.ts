@@ -45,6 +45,9 @@ export class Character {
   private pose: Pose;
   private phase = Math.random() * 10;
   private time = 0;
+  /** standing characters only: legs and arms swing */
+  walking = false;
+  private stride = 0;
 
   constructor(characterId: string, variant: number, readonly seated: boolean) {
     this.def = charById(characterId);
@@ -109,6 +112,17 @@ export class Character {
     } else if (mood === 'sleep') {
       headY = 0.15;
       headX += Math.sin(t * 1.2) * 0.04;
+    }
+    // walking: blend the swing in and out so starting and stopping do not snap
+    this.stride += ((this.walking && !this.seated ? 1 : 0) - this.stride) * Math.min(1, dt * 8);
+    if (this.stride > 0.001) {
+      const w = Math.sin(t * 7.5) * 0.55 * this.stride;
+      if (r.legL) { r.legL.upper.rotation.x = w; r.legL.lower.rotation.x = Math.max(0, -w) * 0.9; }
+      if (r.legR) { r.legR.upper.rotation.x = -w; r.legR.lower.rotation.x = Math.max(0, w) * 0.9; }
+      p.lS = STANDING_IDLE.lS - w * 0.8;
+      p.rS = STANDING_IDLE.rS + w * 0.8;
+      bodyY += Math.abs(Math.sin(t * 7.5)) * 0.03 * this.stride;
+      headY *= 1 - this.stride;
     }
     r.torso.rotation.x = p.torsoX;
     r.torso.scale.y = 1 + Math.sin(t * 1.6) * 0.012;
