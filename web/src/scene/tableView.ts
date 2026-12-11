@@ -336,7 +336,8 @@ export class TableView {
     const i = sv.info;
     if (!i) return;
     sv.el.bot.textContent = i.botName;
-    sv.el.owner.textContent = i.ownerName + (i.ownerOnline ? '' : ' · offline');
+    sv.el.owner.textContent = i.human ? (i.botConnected ? 'playing in person' : 'away') : i.ownerName + (i.ownerOnline ? '' : ' · offline');
+    sv.label.classList.toggle('human', !!i.human);
     sv.el.botDot.classList.toggle('on', i.botConnected);
     sv.el.ownerDot.classList.toggle('on', i.ownerOnline);
     sv.el.botDot.title = i.botConnected ? 'Bot connected' : 'Bot disconnected';

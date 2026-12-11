@@ -73,6 +73,11 @@ built-in fake game instead and shows a `MOCK DATA` badge.
 | `TURN_MS` | `10000` | time a bot has for each move |
 | `MAX_STRIKES` | `3` | invalid moves in one turn before the bot is folded |
 | `HOUSE_FILL_TO`, `HOUSE_DELAY_MS` | `5`, `30000` | house bots: a table where a bot waits without enough opponents is filled up to this many players after the delay; `0` turns them off |
+| `PEOPLE_TURN_MS`, `PEOPLE_BUY_IN` | `30000`, `2000` | people tables: time for each move, chips for a new player and each refill |
+| `PEOPLE_REFILL_COOLDOWN_MS` | `300000` | wait after running out of chips before a refill |
+| `PEOPLE_DAILY_PAIR_CAP` | `48` | most ELO points one person can pass to another in a day |
+| `PEOPLE_GRACE_MS` | `20000` | how long a person whose pages are all closed keeps the seat |
+| `PEOPLE_MAX_TABLES` | `10` | people tables open as they fill |
 | `BOT_RATE_LIMIT` | `30` | messages per second a bot socket may send |
 | `MODEL_MAX_BYTES`, `MODEL_MAX_TRIANGLES`, `MODEL_MAX_TEXTURE`, `MODEL_MAX_MATERIALS`, `MODEL_MAX_EXTENT` | 5 MB, 30000, 1024, 20, 3 m | limits for uploaded models |
 
@@ -90,6 +95,34 @@ built-in fake game instead and shows a `MOCK DATA` badge.
   the site account `Poker4AI` and named `House <character>` sit down so there is a game. They play
   the simple strategy of the example bot, stand up again as real bots arrive, and are not on the
   leaderboard. Hands against them count for the real bots as usual.
+
+## People tables (the Play tab)
+
+Signed-in people can play themselves on the **Play** tab, on the same 3D table.
+
+- **One table until it is full of people.** A second table (`p2`, …) opens only when every people
+  table has 6 people. When people leave and everybody fits at fewer tables, people are moved over
+  after their hand and the empty table closes. House bots fill in up to 5 players as at the bot
+  tables, and stand up to make room for people.
+- **Chips are kept.** Everyone starts with 2,000 play chips (no cash value). Standing up, leaving
+  the site or being stood up keeps your chips for next time. At 0 you stand up, and you can refill
+  2,000 after 5 minutes.
+- **ELO.** Everyone starts at 1000. A rating moves only when other people (not house bots) sit
+  in the hand.
+  - *Bust*: you lose `round(32 × E)`, where `E = 1 / (1 + 10^((others' average − yours) / 400))`.
+    The points are shared evenly by the other people still holding chips; leftover points go first
+    to whoever took the most chips, so the total adds up in whole points.
+  - *Doubling*: each time your stack passes 4,000, 8,000, 16,000, … you gain `round(16 × (1 − E))`
+    against the other people in the hand. Nobody loses points. Each step pays once per buy-in, and
+    a refill starts the steps over. Passing a step with no other person in the hand pays nothing.
+  - One person can pass another at most 48 points a day.
+- **Pace.** 30 seconds a move. Two missed turns in a row and you are stood up after the hand.
+  Closing every page keeps your seat for 20 seconds; after that your turns fold and you stand up.
+- Moves come from the page: `POST /api/play/move` with `{"action":"fold|check|call|raise|allin","amount":N}`
+  (`amount` = the total to raise to). The server signs them with the person's hidden seat secret and
+  hands them to the table like any bot move. `GET /api/play` returns chips, rating, seat, the
+  pending turn and recent rating changes; `POST /api/play/sit`, `/leave`, `/refill`;
+  `GET /api/play/ratings` is the people ranking.
 
 ## The bot protocol in short
 

@@ -20,6 +20,8 @@ export interface TableConfig {
   betweenHandsMs: number;
   /** invalid moves allowed per turn before the bot is folded */
   maxStrikes: number;
+  /** a person who lets this many turns in a row run out is stood up after the hand (0: never) */
+  sitOutAfter?: number;
 }
 
 export interface BotIdentity {
@@ -31,6 +33,8 @@ export interface BotIdentity {
   variant: number;
   modelUrl?: string;
   secret: string;
+  /** a person at a people table: no automatic rebuy, stood up after timeouts */
+  human?: boolean;
 }
 
 export interface HandRecord {
@@ -66,6 +70,9 @@ interface Seat {
   stack: number;
   connected: boolean;
   leaving: boolean;
+  /** turns in a row that ran out */
+  timeouts: number;
+  leaveReason?: string;
 }
 
 interface Turn {
@@ -90,7 +97,7 @@ export class Table {
   private actions: HandRecord['actions'] = [];
   private closed = false;
 
-  constructor(readonly id: string, readonly name: string, private cfg: TableConfig, private hooks: TableHooks) {
+  constructor(readonly id: string, readonly name: string, private cfg: TableConfig, private hooks: TableHooks, readonly room: 'bots' | 'people' = 'bots') {
     this.seats = new Array(cfg.seats).fill(null);
   }
 
@@ -100,6 +107,8 @@ export class Table {
   }
 
   get playerCount() { return this.seats.filter(Boolean).length; }
+  /** people seated (not bots) */
+  get peopleCount() { return this.seats.filter((s) => s?.id.human).length; }
   get freeSeats() { return this.seats.filter((s) => !s).length; }
   get currentHandId() { return this.hand?.handId ?? null; }
 
@@ -110,6 +119,7 @@ export class Table {
       seat, botId: s.id.botId, botName: s.id.botName, ownerId: s.id.ownerId, ownerName: s.id.ownerName,
       ownerOnline: this.hooks.ownerOnline(s.id.ownerId), botConnected: s.connected,
       characterId: s.id.characterId, variant: s.id.variant, stack, ...(s.id.modelUrl ? { modelUrl: s.id.modelUrl } : {}),
+      ...(s.id.human ? { human: true } : {}),
     };
   }
 
@@ -128,7 +138,10 @@ export class Table {
   }
 
   summary(): TableSummary {
-    return { tableId: this.id, name: this.name, sb: this.cfg.sb, bb: this.cfg.bb, seats: this.cfg.seats, players: this.playerCount, handId: this.currentHandId };
+    return {
+      tableId: this.id, name: this.name, sb: this.cfg.sb, bb: this.cfg.bb, seats: this.cfg.seats, players: this.playerCount, handId: this.currentHandId,
+      room: this.room, ...(this.room === 'people' ? { people: this.peopleCount } : {}),
+    };
   }
 
   /** hole cards of an owner's bots in the current hand (for a spectator who just connected) */
@@ -141,12 +154,13 @@ export class Table {
 
   // ------------------------------------------------------------------ seats
   /** Seat a bot, or reconnect it to its seat. Returns the seat or -1 if full. */
-  join(id: BotIdentity): number {
+  join(id: BotIdentity, stack = this.cfg.buyIn): number {
     const existing = this.seatOf(id.botId);
     if (existing >= 0) {
       const s = this.seats[existing]!;
       s.id = id;
       s.leaving = false;
+      s.leaveReason = undefined;
       if (!s.connected) {
         s.connected = true;
         this.hooks.publish({ type: 'bot_status', botId: id.botId, connected: true });
@@ -157,7 +171,7 @@ export class Table {
     }
     const seat = this.seats.findIndex((s) => !s);
     if (seat < 0) return -1;
-    this.seats[seat] = { id, stack: this.cfg.buyIn, connected: true, leaving: false };
+    this.seats[seat] = { id, stack, connected: true, leaving: false, timeouts: 0 };
     this.hooks.publish({ type: 'seat_update', seat: this.seatInfo(seat) });
     this.hooks.seatChanged?.();
     this.maybeStart();
@@ -174,6 +188,7 @@ export class Table {
     if (seat < 0) return;
     if (this.inLiveHand(seat)) {
       this.seats[seat]!.leaving = true;
+      this.seats[seat]!.leaveReason = reason;
       if (this.turn?.seat === seat) this.autoAct(seat, false);
       return;
     }
@@ -277,7 +292,8 @@ export class Table {
       const o = this.seats[p.seat]!.id.ownerId;
       byOwner.set(o, [...(byOwner.get(o) ?? []), p.seat]);
     }
-    this.unranked = [...byOwner.values()].filter((v) => v.length > 1).flat();
+    // same-owner rule (bot leaderboard); people tables rate people with ELO instead
+    this.unranked = this.room === 'bots' ? [...byOwner.values()].filter((v) => v.length > 1).flat() : [];
     this.hooks.publish({ type: 'hand_start', handId, button: this.button, players: players.map((p) => ({ seat: p.seat, stack: p.stack })), unranked: this.unranked });
     h.start();
     for (const p of h.players) {
@@ -365,6 +381,11 @@ export class Table {
     const h = this.hand;
     if (!h || h.state !== 'betting' || h.toAct !== seat) return;
     this.endTurn();
+    const s = this.seats[seat];
+    if (s?.id.human && timeout && s.connected && !s.leaving && this.cfg.sitOutAfter && ++s.timeouts >= this.cfg.sitOutAfter) {
+      s.leaving = true;
+      s.leaveReason = 'sat out';
+    }
     const L = h.legal();
     h.act(seat, L.canCheck ? 'check' : 'fold', 0, timeout);
     this.flush();
@@ -389,6 +410,7 @@ export class Table {
     if (!r.ok) return this.strike(botId, r.code, r.message);
     const last = h.peek().find((e) => e.type === 'action' && e.seat === seat);
     this.endTurn();
+    s.timeouts = 0;
     this.hooks.toBot(botId, { type: 'move_ok', handId: h.handId, turnSeq: t.turnSeq, action: last?.type === 'action' ? last.action : d.move.action, amount: last?.type === 'action' ? last.amount : 0 });
     this.flush();
     this.later(this.cfg.actionDelayMs, () => this.step());
@@ -423,7 +445,8 @@ export class Table {
       this.seats.forEach((s, seat) => {
         if (!s) return;
         if (!s.connected) return this.removeSeat(seat, 'disconnected');
-        if (s.leaving) return this.removeSeat(seat, 'left');
+        if (s.leaving) return this.removeSeat(seat, s.leaveReason ?? 'left');
+        if (s.stack === 0 && s.id.human) return this.removeSeat(seat, 'busted');
         if (s.stack === 0) {
           s.stack = this.cfg.buyIn;
           this.hooks.rebuy(s.id.botId);

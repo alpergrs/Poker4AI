@@ -29,7 +29,7 @@ function bigCard(c: Card, i: number) {
 /** Owner view: the signed-in owner's own bots' hole cards, big, in front of the table. */
 export class OwnerHud {
   readonly root = document.createElement('div');
-  private names = new Map<number, { name: string; ownerId: string }>();
+  private names = new Map<number, { name: string; ownerId: string; human?: boolean }>();
   private mine = new Map<number, Mine>();
   private board: Card[] = [];
   private boardEl = document.createElement('div');
@@ -62,7 +62,7 @@ export class OwnerHud {
     switch (ev.type) {
       case 'table_state': {
         this.names.clear();
-        ev.seats.forEach((s) => this.names.set(s.seat, { name: s.botName, ownerId: s.ownerId }));
+        ev.seats.forEach((s) => this.names.set(s.seat, { name: s.botName, ownerId: s.ownerId, human: s.human }));
         this.mine.clear();
         this.bets.clear();
         const h = ev.hand;
@@ -84,7 +84,7 @@ export class OwnerHud {
         break;
       }
       case 'seat_update':
-        this.names.set(ev.seat.seat, { name: ev.seat.botName, ownerId: ev.seat.ownerId });
+        this.names.set(ev.seat.seat, { name: ev.seat.botName, ownerId: ev.seat.ownerId, human: ev.seat.human });
         break;
       case 'hand_start':
         this.mine.clear();
@@ -112,7 +112,8 @@ export class OwnerHud {
           const m = this.mine.get(ev.seat)!;
           m.deadline = ev.deadline;
           m.turnStart = Date.now();
-          m.status = ev.toCall > 0 ? `Thinking · ${fmt(ev.toCall)} to call` : 'Thinking · can check';
+          const who = this.names.get(ev.seat)?.human ? 'Your move' : 'Thinking';
+          m.status = ev.toCall > 0 ? `${who} · ${fmt(ev.toCall)} to call` : `${who} · can check`;
           m.statusCls = 'turn';
         }
         this.render(false);
@@ -182,7 +183,7 @@ export class OwnerHud {
       const el = this.root.querySelector<HTMLElement>(`[data-seat="${m.seat}"]`)!;
       m.el = el;
       el.className = `oh-bot ${m.statusCls} ${m.folded ? 'folded' : ''} ${m.deadline ? 'on-turn' : ''}`;
-      el.querySelector('.oh-head')!.innerHTML = `<span class="oh-you">YOUR BOT</span> ${m.botName}<span class="oh-stack" title="Chips in front of this bot">${fmt(m.stack)}</span>${m.unranked ? ' <span class="badge unranked" title="Another of your bots is in this hand, so winnings from it do not count on the leaderboard">UNRANKED</span>' : ''}`;
+      el.querySelector('.oh-head')!.innerHTML = `<span class="oh-you">${this.names.get(m.seat)?.human ? 'YOU' : 'YOUR BOT'}</span> ${m.botName}<span class="oh-stack" title="Chips in front of this bot">${fmt(m.stack)}</span>${m.unranked ? ' <span class="badge unranked" title="Another of your bots is in this hand, so winnings from it do not count on the leaderboard">UNRANKED</span>' : ''}`;
       const cardsEl = el.querySelector<HTMLElement>('.oh-cards')!;
       const key = m.cards?.join('') ?? '';
       if (cardsEl.dataset.key !== key) {

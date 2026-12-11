@@ -14,7 +14,14 @@ export interface UserRow {
 export interface BotRow {
   id: string; user_id: string; name: string; secret: string; character_id: string; variant: number;
   model_hash: string | null; rebuys: number; created: number;
+  /** 'bot', or 'player': the hidden seat identity of a person at the people tables */
+  kind?: string;
 }
+export interface PlayerRow {
+  user_id: string; bot_id: string; chips: number; elo: number; next_milestone: number;
+  busted_at: number | null; refills: number; hands: number; created: number;
+}
+export interface EloEvent { id: number; at: number; user_id: string; delta: number; kind: string; hand_id: number | null; detail: string }
 
 const SCHEMA = `
 pragma journal_mode = wal;
@@ -40,7 +47,18 @@ create table if not exists actions (
   hand_id integer not null references hands(id), seq integer not null, street text not null, seat integer not null,
   action text not null, amount integer not null, bet_total integer not null, timeout integer not null,
   primary key (hand_id, seq));
+create table if not exists players (
+  user_id text primary key references users(id), bot_id text not null unique references bots(id),
+  chips integer not null, elo integer not null, next_milestone integer not null, busted_at integer,
+  refills integer not null default 0, hands integer not null default 0, created integer not null);
+create table if not exists elo_events (
+  id integer primary key autoincrement, at integer not null, user_id text not null references users(id),
+  delta integer not null, kind text not null, hand_id integer, detail text not null default '');
+create table if not exists elo_pairs (
+  day text not null, from_user text not null, to_user text not null, points integer not null,
+  primary key (day, from_user, to_user));
 create index if not exists hand_players_bot on hand_players(bot_id, hand_id);
+create index if not exists elo_events_user on elo_events(user_id, id);
 create index if not exists bots_user on bots(user_id);
 `;
 
@@ -55,6 +73,8 @@ export class Db {
       throw new Error(`${file} was made by an older test build without email accounts: delete it and start again`);
     }
     this.sql.exec(SCHEMA);
+    const botCols = this.sql.prepare("select name from pragma_table_info('bots')").all() as { name: string }[];
+    if (!botCols.some((c) => c.name === 'kind')) this.sql.exec("alter table bots add column kind text not null default 'bot'");
   }
 
   close() { this.sql.close(); }
@@ -74,7 +94,7 @@ export class Db {
   }
   users() {
     return this.sql.prepare(`select u.id, u.email, u.name, u.verified, u.is_admin, u.created, count(b.id) bots
-      from users u left join bots b on b.user_id = u.id group by u.id order by u.created`).all() as unknown as
+      from users u left join bots b on b.user_id = u.id and b.kind = 'bot' group by u.id order by u.created`).all() as unknown as
       { id: string; email: string; name: string; verified: number; is_admin: number; created: number; bots: number }[];
   }
   userById(id: string) { return this.sql.prepare('select * from users where id = ?').get(id) as UserRow | undefined; }
@@ -88,12 +108,13 @@ export class Db {
 
   // ---- bots
   createBot(b: BotRow) {
-    this.sql.prepare('insert into bots (id, user_id, name, secret, character_id, variant, model_hash, rebuys, created) values (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(b.id, b.user_id, b.name, b.secret, b.character_id, b.variant, b.model_hash, b.rebuys, b.created);
+    this.sql.prepare('insert into bots (id, user_id, name, secret, character_id, variant, model_hash, rebuys, created, kind) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(b.id, b.user_id, b.name, b.secret, b.character_id, b.variant, b.model_hash, b.rebuys, b.created, b.kind ?? 'bot');
   }
   bot(id: string) { return this.sql.prepare('select * from bots where id = ?').get(id) as BotRow | undefined; }
   botByName(name: string) { return this.sql.prepare('select * from bots where name = ?').get(name) as BotRow | undefined; }
-  botsOf(userId: string) { return this.sql.prepare('select * from bots where user_id = ? order by created').all(userId) as unknown as BotRow[]; }
+  /** an account's bots (not its hidden player seat) */
+  botsOf(userId: string) { return this.sql.prepare("select * from bots where user_id = ? and kind = 'bot' order by created").all(userId) as unknown as BotRow[]; }
   updateBot(id: string, patch: Partial<Pick<BotRow, 'name' | 'secret' | 'character_id' | 'variant' | 'model_hash'>>) {
     const keys = Object.keys(patch) as (keyof typeof patch)[];
     if (!keys.length) return;
@@ -134,7 +155,7 @@ export class Db {
       | { id: number; table_id: string; started: number; ended: number | null; button: number; sb: number; bb: number; board: string | null; pots: string | null }
       | undefined;
     if (!h) return undefined;
-    const players = this.sql.prepare(`select hp.*, b.name bot_name, b.user_id owner_id, u.name owner_name from hand_players hp
+    const players = this.sql.prepare(`select hp.*, case when b.kind = 'player' then u.name else b.name end bot_name, b.user_id owner_id, u.name owner_name from hand_players hp
       join bots b on b.id = hp.bot_id join users u on u.id = b.user_id where hand_id = ? order by seat`).all(id) as unknown as {
       bot_id: string; bot_name: string; owner_id: string; owner_name: string; seat: number; start_stack: number; end_stack: number;
       hole: string; shown: number; hand_name: string | null; unranked: number; points: number;
@@ -154,7 +175,41 @@ export class Db {
         count(hp.hand_id) hands, coalesce(sum(hp.points), 0) points, coalesce(sum(hp.points * 1.0 / h.bb), 0) bbs
       from bots b join users u on u.id = b.user_id
         left join hand_players hp on hp.bot_id = b.id left join hands h on h.id = hp.hand_id
+      where b.kind = 'bot'
       group by b.id having hands > 0 order by points desc, hands desc limit ?`).all(limit) as unknown as (LeaderRow & { ownerId: string; bbs: number })[];
     return rows.map(({ bbs, ...r }) => ({ ...r, ownerOnline: false, bb100: r.hands ? (bbs / r.hands) * 100 : 0 }));
+  }
+
+  // ---- people tables
+  player(userId: string) { return this.sql.prepare('select * from players where user_id = ?').get(userId) as PlayerRow | undefined; }
+  playerByBot(botId: string) { return this.sql.prepare('select * from players where bot_id = ?').get(botId) as PlayerRow | undefined; }
+  createPlayer(p: PlayerRow) {
+    this.sql.prepare('insert into players (user_id, bot_id, chips, elo, next_milestone, busted_at, refills, hands, created) values (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(p.user_id, p.bot_id, p.chips, p.elo, p.next_milestone, p.busted_at, p.refills, p.hands, p.created);
+  }
+  updatePlayer(userId: string, patch: Partial<Omit<PlayerRow, 'user_id' | 'bot_id' | 'created'>>) {
+    const keys = Object.keys(patch) as (keyof typeof patch)[];
+    if (!keys.length) return;
+    this.sql.prepare(`update players set ${keys.map((k) => `${k} = ?`).join(', ')} where user_id = ?`).run(...keys.map((k) => patch[k] ?? null), userId);
+  }
+  addElo(userId: string, delta: number, kind: string, handId: number | null, detail: string) {
+    this.sql.prepare('update players set elo = elo + ? where user_id = ?').run(delta, userId);
+    this.sql.prepare('insert into elo_events (at, user_id, delta, kind, hand_id, detail) values (?, ?, ?, ?, ?, ?)').run(Date.now(), userId, delta, kind, handId, detail);
+  }
+  eloEvents(userId: string, limit = 20) {
+    return this.sql.prepare('select * from elo_events where user_id = ? order by id desc limit ?').all(userId, limit) as unknown as EloEvent[];
+  }
+  /** ELO points `from` already gave `to` on this UTC day */
+  pairPoints(day: string, from: string, to: string) {
+    return (this.sql.prepare('select points from elo_pairs where day = ? and from_user = ? and to_user = ?').get(day, from, to) as { points: number } | undefined)?.points ?? 0;
+  }
+  addPairPoints(day: string, from: string, to: string, n: number) {
+    this.sql.prepare(`insert into elo_pairs (day, from_user, to_user, points) values (?, ?, ?, ?)
+      on conflict (day, from_user, to_user) do update set points = points + excluded.points`).run(day, from, to, n);
+  }
+  ratings(limit = 100) {
+    return this.sql.prepare(`select u.id userId, u.name name, p.elo elo, p.chips chips, p.hands hands, p.refills refills
+      from players p join users u on u.id = p.user_id where p.hands > 0 order by p.elo desc, p.hands desc limit ?`).all(limit) as unknown as
+      { userId: string; name: string; elo: number; chips: number; hands: number; refills: number }[];
   }
 }

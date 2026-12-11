@@ -1,0 +1,298 @@
+// The people tables, for a signed-in person: their chips and ELO, sit down / stand up / refill,
+// and the action bar when it is their move. The table itself is the same 3D view as for bots.
+import type { WatchEvent } from '../../../shared/protocol';
+import { api, ApiError } from '../live/api';
+import { fmt } from '../scene/tableView';
+
+type MyTurn = Extract<WatchEvent, { type: 'my_turn' }>;
+export interface PlayState {
+  player: { botId: string; name: string; characterId: string; variant: number; chips: number; elo: number; nextMilestone: number; refills: number; hands: number };
+  seat: { tableId: string; tableName: string; seat: number } | null;
+  waitingFor: string | null;
+  canRefill: boolean;
+  refillInMs: number;
+  turn: MyTurn | null;
+  history: { at: number; delta: number; kind: string; handId: number | null; detail: string }[];
+  rules: { buyIn: number; turnMs: number; refillCooldownMs: number; dailyPairCap: number; k: number; startElo: number; sitOutAfter: number };
+}
+
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const mmss = (ms: number) => {
+  const s = Math.ceil(ms / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
+const STATUS: Record<string, string> = {
+  busted: 'You ran out of chips. Refill when the timer ends.',
+  'sat out': 'You missed two turns in a row, so you were stood up. Sit down again when you are ready.',
+  disconnected: 'You were away too long, so you were stood up.',
+  moving: 'Tables are being merged: you move to another table after this hand.',
+  left: 'You stood up. Your chips are kept for next time.',
+};
+
+export class PlayView {
+  private card = document.createElement('div');
+  private bar = document.createElement('div');
+  state?: PlayState;
+  signedIn = false;
+  private active = false;
+  private turn?: MyTurn;
+  /** table the page is showing */
+  private watching = '';
+  private busy = false;
+  private note = '';
+  private noteCls = '';
+  private refillAt = 0;
+  private poll?: ReturnType<typeof setInterval>;
+  private raiseTo = 0;
+
+  constructor(stage: HTMLElement, private hooks: { watch(tableId: string): void; pickCharacter(botId: string): void; changed(): void }) {
+    this.card.className = 'play-card hidden';
+    this.bar.className = 'act-bar hidden';
+    stage.append(this.card, this.bar);
+    const tick = () => {
+      if (this.active) {
+        const bar = this.bar.querySelector<HTMLElement>('.ab-timer > div');
+        if (bar && this.turn) {
+          const total = this.state?.rules.turnMs ?? 30000;
+          const left = Math.max(0, this.turn.deadline - Date.now());
+          bar.style.width = `${Math.min(100, (left / total) * 100)}%`;
+          const secs = this.bar.querySelector('.ab-secs');
+          if (secs) secs.textContent = `${Math.ceil(left / 1000)}s`;
+        }
+        const rf = this.card.querySelector<HTMLButtonElement>('.pc-refill');
+        if (rf && this.refillAt) {
+          const left = this.refillAt - Date.now();
+          if (left <= 0) { this.refillAt = 0; void this.refresh(); } else rf.textContent = `Refill in ${mmss(left)}`;
+        }
+      }
+      requestAnimationFrame(tick);
+    };
+    tick();
+    window.addEventListener('keydown', (e) => {
+      if (!this.active || !this.turn || this.busy || (e.target as HTMLElement)?.closest('input, textarea, select')) return;
+      const k = e.key.toLowerCase();
+      if (k === 'f') this.act('fold');
+      else if (k === 'c' || k === 'k') this.act(this.turn.canCheck ? 'check' : 'call');
+      else if (k === 'r' && this.turn.canRaise) this.act('raise', this.raiseTo);
+    });
+  }
+
+  get botId() { return this.state?.player.botId; }
+  /** the people table this person sits at or waits for */
+  get tableId() { return this.state?.seat?.tableId ?? this.state?.waitingFor ?? undefined; }
+
+  setActive(on: boolean) {
+    this.active = on;
+    this.card.classList.toggle('hidden', !on);
+    clearInterval(this.poll);
+    if (on) {
+      void this.refresh();
+      this.poll = setInterval(() => void this.refresh(), 5000);
+    }
+    this.renderBar();
+  }
+
+  setSignedIn(on: boolean) {
+    this.signedIn = on;
+    if (!on) { this.state = undefined; this.turn = undefined; }
+    void this.refresh();
+  }
+
+  async refresh() {
+    if (!this.signedIn) { this.render(); return; }
+    try {
+      this.state = await api<PlayState>('api/play');
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) this.signedIn = false;
+      this.render();
+      return;
+    }
+    const s = this.state;
+    this.refillAt = s.refillInMs > 0 ? Date.now() + s.refillInMs : 0;
+    if (s.turn && (!this.turn || this.turn.handId !== s.turn.handId || this.turn.deadline !== s.turn.deadline)) this.setTurn(s.turn);
+    if (!s.turn && this.turn && !s.seat) this.setTurn(undefined);
+    // follow the person to their table (they sat down, or the tables were merged)
+    if (this.active && s.seat && s.seat.tableId !== this.watching) this.hooks.watch(s.seat.tableId);
+    this.render();
+    this.hooks.changed();
+  }
+
+  handle(ev: WatchEvent) {
+    switch (ev.type) {
+      case 'table_state':
+        this.watching = ev.tableId;
+        if (this.turn && ev.hand?.turn?.seat !== this.turn.seat) this.setTurn(undefined);
+        break;
+      case 'my_turn':
+        this.setTurn(ev);
+        break;
+      case 'action':
+        if (this.turn && ev.handId === this.turn.handId && ev.seat === this.turn.seat) this.setTurn(undefined);
+        break;
+      case 'hand_end':
+        if (this.turn) this.setTurn(undefined);
+        break;
+      case 'my_status':
+        if (STATUS[ev.reason]) this.say(STATUS[ev.reason], ev.reason === 'left' || ev.reason === 'moving' ? '' : 'bad');
+        void this.refresh();
+        break;
+    }
+  }
+
+  private say(text: string, cls = '') {
+    this.note = text;
+    this.noteCls = cls;
+    this.render();
+  }
+
+  private setTurn(t: MyTurn | undefined) {
+    this.turn = t;
+    if (t) this.raiseTo = t.minRaiseTo;
+    this.renderBar();
+  }
+
+  private async post(path: string, body: unknown = {}) {
+    this.busy = true;
+    this.render();
+    try {
+      this.state = await api<PlayState>(path, { body });
+      this.note = '';
+    } catch (e) {
+      this.say((e as Error).message, 'bad');
+    } finally {
+      this.busy = false;
+    }
+    await this.refresh();
+  }
+
+  // ------------------------------------------------------------------ the card
+  private html = '';
+  private render() {
+    const c = this.card;
+    // the card is drawn again only when something on it changed (keeps the rules open, buttons clickable)
+    const draw = (html: string) => {
+      if (html === this.html) return false;
+      const open = c.querySelector('details')?.open;
+      this.html = html;
+      c.innerHTML = html;
+      const d = c.querySelector('details');
+      if (d && open) d.open = true;
+      return true;
+    };
+    if (!this.signedIn) {
+      draw(`
+        <div class="pc-title">Play yourself</div>
+        <p class="pc-text">Sit at a table with other people. Everyone starts with <b>2,000 chips</b> and a rating of <b>1000 ELO</b>.</p>
+        <a class="pc-btn primary-sm" href="#account">Sign in to play</a>`);
+      return;
+    }
+    const s = this.state;
+    if (!s) { draw(`<div class="pc-title">Loading…</div>`); return; }
+    const p = s.player;
+    let action = '';
+    let where = '';
+    if (s.seat) {
+      where = `At <b>${esc(s.seat.tableName)}</b>, seat ${s.seat.seat + 1}`;
+      action = `<button class="pc-btn pc-leave" title="You stand up when this hand is over; your chips are kept">Stand up</button>`;
+    } else if (s.waitingFor) {
+      where = `Waiting for a seat: a house bot stands up after this hand`;
+      action = `<button class="pc-btn pc-leave">Cancel</button>`;
+    } else if (p.chips > 0) {
+      where = 'Not at a table';
+      action = `<button class="pc-btn primary-sm pc-sit">Sit down</button>`;
+    } else {
+      where = 'Out of chips';
+      action = s.canRefill
+        ? `<button class="pc-btn primary-sm pc-refill-now">Refill ${fmt(s.rules.buyIn)}</button>`
+        : `<button class="pc-btn pc-refill" disabled>Refill in ${mmss(Math.max(0, this.refillAt - Date.now()))}</button>`;
+    }
+    const hist = s.history.slice(0, 4).map((h) => `
+      <li><span class="${h.delta >= 0 ? 'pos' : 'neg'}">${h.delta >= 0 ? '+' : ''}${h.delta}</span> ${esc(h.kind === 'double' ? 'doubled' : h.kind === 'bust' ? 'busted' : 'share')} · ${esc(h.detail)}</li>`).join('');
+    const changed = draw(`
+      <div class="pc-head">
+        <div><div class="pc-name">${esc(p.name)}</div><div class="pc-where">${where}</div></div>
+        <div class="pc-elo" title="Your ELO rating"><span>${p.elo}</span><small>ELO</small></div>
+      </div>
+      <div class="pc-chips"><span class="oh-stack">${fmt(p.chips)}</span><span class="pc-next">next doubling at ${fmt(p.nextMilestone)}</span></div>
+      <div class="pc-actions">${action}<button class="link pc-char">Change character</button></div>
+      ${this.note ? `<div class="pc-note ${this.noteCls}">${esc(this.note)}</div>` : ''}
+      ${hist ? `<ul class="pc-hist">${hist}</ul>` : ''}
+      <details class="pc-rules"><summary>How chips and ELO work</summary>
+        <p>Chips are play money with no cash value. They stay yours between visits. When they run out you can refill ${fmt(s.rules.buyIn)} after ${Math.round(s.rules.refillCooldownMs / 60000)} minutes.</p>
+        <p>Your rating moves only when other people sit at your table. House bots never count.</p>
+        <p><b>Bust:</b> you lose up to ${s.rules.k} points (more if you were the favourite), shared evenly by the other people; leftover points go to whoever took your chips.</p>
+        <p><b>Doubling:</b> each time your stack passes 4,000, 8,000, 16,000… you gain up to ${s.rules.k / 2} points; nobody loses. Each step pays once per buy-in.</p>
+        <p>One person can pass another at most ${s.rules.dailyPairCap} points a day. You get ${Math.round(s.rules.turnMs / 1000)} seconds a move; miss ${s.rules.sitOutAfter} in a row and you are stood up.</p>
+      </details>` + (this.busy ? '<!--busy-->' : ''));
+    if (!changed) return;
+    c.querySelectorAll<HTMLButtonElement>('button').forEach((b) => { if (this.busy) b.disabled = true; });
+    c.querySelector('.pc-sit')?.addEventListener('click', () => void this.post('api/play/sit'));
+    c.querySelector('.pc-leave')?.addEventListener('click', () => void this.post('api/play/leave'));
+    c.querySelector('.pc-refill-now')?.addEventListener('click', () => void this.post('api/play/refill'));
+    c.querySelector('.pc-char')?.addEventListener('click', () => this.hooks.pickCharacter(p.botId));
+  }
+
+  // ------------------------------------------------------------------ the action bar
+  private renderBar() {
+    const t = this.turn;
+    const show = this.active && !!t && (!this.watching || this.watching === this.tableId);
+    this.bar.classList.toggle('hidden', !show);
+    if (!show || !t) return;
+    const callAll = t.toCall >= t.stack;
+    const pot = (frac: number) => {
+      const to = t.bet + t.toCall + Math.round((t.pot + t.toCall) * frac);
+      return Math.max(t.minRaiseTo, Math.min(t.maxRaiseTo, to));
+    };
+    const verb = t.toCall === 0 ? 'Bet' : 'Raise to';
+    this.bar.innerHTML = `
+      <div class="ab-top"><span class="ab-title">Your move</span><span class="ab-info">pot ${fmt(t.pot)}${t.toCall ? ` · ${fmt(t.toCall)} to call` : ''}</span><span class="ab-secs"></span></div>
+      <div class="ab-timer"><div></div></div>
+      <div class="ab-row">
+        <button class="ab-btn ab-fold" data-a="fold" title="F">Fold</button>
+        ${t.canCheck
+          ? `<button class="ab-btn ab-call" data-a="check" title="C">Check</button>`
+          : `<button class="ab-btn ab-call" data-a="call" title="C">${callAll ? 'All-in' : 'Call'} ${fmt(Math.min(t.toCall, t.stack))}</button>`}
+        ${t.canRaise ? `<button class="ab-btn ab-raise" data-a="raise" title="R">${verb} <b class="ab-amt">${fmt(this.raiseTo)}</b></button>` : ''}
+      </div>
+      ${t.canRaise ? `
+      <div class="ab-row ab-sizes">
+        <button data-to="${t.minRaiseTo}">Min</button>
+        <button data-to="${pot(0.5)}">½ pot</button>
+        <button data-to="${pot(1)}">Pot</button>
+        <button data-to="${t.maxRaiseTo}">All-in</button>
+        <input type="range" min="${t.minRaiseTo}" max="${t.maxRaiseTo}" step="1" value="${this.raiseTo}">
+      </div>` : ''}
+      <div class="ab-err"></div>`;
+    const amt = this.bar.querySelector<HTMLElement>('.ab-amt');
+    const range = this.bar.querySelector<HTMLInputElement>('input[type=range]');
+    const setTo = (v: number) => {
+      this.raiseTo = Math.max(t.minRaiseTo, Math.min(t.maxRaiseTo, Math.round(v)));
+      if (amt) amt.textContent = this.raiseTo === t.maxRaiseTo ? `${fmt(this.raiseTo)} (all-in)` : fmt(this.raiseTo);
+      if (range) range.value = String(this.raiseTo);
+    };
+    setTo(this.raiseTo);
+    range?.addEventListener('input', () => setTo(Number(range.value)));
+    this.bar.querySelectorAll<HTMLButtonElement>('[data-to]').forEach((b) => b.addEventListener('click', () => setTo(Number(b.dataset.to))));
+    this.bar.querySelectorAll<HTMLButtonElement>('[data-a]').forEach((b) =>
+      b.addEventListener('click', () => this.act(b.dataset.a!, b.dataset.a === 'raise' ? this.raiseTo : 0)));
+  }
+
+  private async act(action: string, amount = 0) {
+    const t = this.turn;
+    if (!t || this.busy) return;
+    if (action === 'raise' && amount >= t.maxRaiseTo) action = 'allin';
+    this.busy = true;
+    this.bar.querySelectorAll<HTMLButtonElement>('button').forEach((b) => (b.disabled = true));
+    try {
+      await api('api/play/move', { body: { action, amount } });
+      if (this.turn === t) this.setTurn(undefined);
+    } catch (e) {
+      const err = this.bar.querySelector('.ab-err');
+      if (err) err.textContent = (e as Error).message;
+      this.bar.querySelectorAll<HTMLButtonElement>('button').forEach((b) => (b.disabled = false));
+      if (e instanceof ApiError && e.code === 'not_your_turn') this.setTurn(undefined);
+    } finally {
+      this.busy = false;
+    }
+  }
+}

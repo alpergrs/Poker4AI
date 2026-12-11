@@ -17,6 +17,9 @@ export class Panel {
   private sb = 0;
   private bb = 0;
   private tableName = '';
+  /** which leaderboard to show: bots (points) or people (ELO) */
+  private mode: 'bots' | 'people' = 'bots';
+  private lbTab: HTMLButtonElement;
 
   constructor(root: HTMLElement, private ds: DataSource) {
     root.innerHTML = `
@@ -28,6 +31,7 @@ export class Panel {
     this.board = root.querySelector('.ph-board')!;
     this.log = root.querySelector('[data-body=log]')!;
     this.lb = root.querySelector('[data-body=lb]')!;
+    this.lbTab = root.querySelector('.tabs button[data-tab=lb]')!;
     root.querySelectorAll<HTMLButtonElement>('.tabs button').forEach((b) =>
       b.addEventListener('click', () => {
         root.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('active', x === b));
@@ -50,6 +54,13 @@ export class Panel {
     while (this.log.children.length > 150) this.log.lastChild!.remove();
   }
 
+  setMode(mode: 'bots' | 'people') {
+    if (this.mode === mode) return;
+    this.mode = mode;
+    this.lbTab.textContent = mode === 'people' ? 'Ratings' : 'Leaderboard';
+    void this.refreshLeaderboard();
+  }
+
   /** live mode: a table picker in the header */
   setTables(tables: TableSummary[], onPick: (tableId: string) => void) {
     if (!this.select) {
@@ -58,7 +69,7 @@ export class Panel {
       this.select.addEventListener('change', () => onPick(this.select!.value));
       this.hdr.prepend(this.select);
     }
-    this.select.innerHTML = tables.map((t) => `<option value="${esc(t.tableId)}">${esc(t.name)} · ${t.players}/${t.seats} bots</option>`).join('');
+    this.select.innerHTML = tables.map((t) => `<option value="${esc(t.tableId)}">${esc(t.name)} · ${t.room === 'people' ? `${t.people ?? 0} people · ${t.players}/${t.seats} seats` : `${t.players}/${t.seats} bots`}</option>`).join('');
     this.select.value = this.tableId;
     this.select.classList.toggle('hidden', tables.length < 2);
   }
@@ -90,7 +101,7 @@ export class Panel {
         this.owners.set(ev.seat.seat, { id: ev.seat.ownerId, name: ev.seat.ownerName });
         this.bots.set(ev.seat.botId, ev.seat.seat);
         if (!known) {
-          this.add(`${this.name(ev.seat.seat)} (${esc(ev.seat.ownerName)}) sits down as <b>${esc(charById(ev.seat.characterId).name)}</b>`, 'sys');
+          this.add(`${this.name(ev.seat.seat)}${ev.seat.human ? '' : ` (${esc(ev.seat.ownerName)})`} sits down as <b>${esc(charById(ev.seat.characterId).name)}</b>`, 'sys');
           break;
         }
         this.add(`${this.name(ev.seat.seat)} is now playing as <b>${esc(ev.seat.modelUrl ? 'a custom model' : charById(ev.seat.characterId).name)}</b>`, 'sys');
@@ -147,7 +158,9 @@ export class Panel {
   }
 
   async refreshLeaderboard() {
+    if (this.mode === 'people') return this.refreshRatings();
     const rows = await this.ds.leaderboard();
+    if (this.mode !== 'bots') return;
     this.lb.innerHTML = `
       <table>
         <thead><tr><th>#</th><th>Bot</th><th class="num">Hands</th><th class="num">Points</th><th class="num">bb/100</th><th class="num">Rebuys</th></tr></thead>
@@ -163,5 +176,28 @@ export class Panel {
         </tbody>
       </table>
       <p class="lb-note">Points = chips won minus chips lost. When two or more bots of the same owner sit in a hand, their winnings from that hand do not count (losses still do).</p>`;
+  }
+
+  private async refreshRatings() {
+    let rows: { name: string; elo: number; chips: number; hands: number; online: boolean }[] = [];
+    try {
+      const r = await fetch('api/play/ratings', { credentials: 'same-origin' });
+      if (r.ok) rows = (await r.json()).ratings;
+    } catch { /* offline or mock */ }
+    if (this.mode !== 'people') return;
+    this.lb.innerHTML = `
+      <table>
+        <thead><tr><th>#</th><th>Player</th><th class="num">ELO</th><th class="num">Chips</th><th class="num">Hands</th></tr></thead>
+        <tbody>${rows.map((r, i) => `
+          <tr>
+            <td>${i + 1}</td>
+            <td><div class="lb-bot"><span class="dot ${r.online ? 'on' : ''}"></span> ${esc(r.name)}</div></td>
+            <td class="num"><b>${r.elo}</b></td>
+            <td class="num">${fmt(r.chips)}</td>
+            <td class="num">${r.hands}</td>
+          </tr>`).join('') || '<tr><td colspan="5" class="lb-note">Nobody has played yet.</td></tr>'}
+        </tbody>
+      </table>
+      <p class="lb-note">People only: everyone starts at 1000. A bust passes points to the other people at the table; doubling your stack (4,000, 8,000, 16,000…) earns points without anyone losing. House bots never count.</p>`;
   }
 }

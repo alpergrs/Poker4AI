@@ -24,6 +24,7 @@ export class House {
   private waiting = new Map<string, number>();
   private timers = new Set<NodeJS.Timeout>();
   private tick: NodeJS.Timeout | undefined;
+  private listener = () => this.check();
 
   constructor(private cfg: Config, private db: Db, private lobby: Lobby) {
     // turned off: no house account is made, but one made earlier still counts as the house
@@ -32,13 +33,13 @@ export class House {
     if (cfg.house.fillTo > 0) {
       this.tick = setInterval(() => this.check(), Math.max(50, Math.min(2000, cfg.house.delayMs / 4)));
       // also right when a bot sits down, before the table can start a hand without the house
-      lobby.onSeatChange = () => this.check();
+      lobby.seatListeners.add(this.listener);
     }
   }
 
   close() {
     if (this.tick) clearInterval(this.tick);
-    this.lobby.onSeatChange = undefined;
+    this.lobby.seatListeners.delete(this.listener);
     for (const t of this.lobby.tables.values()) t.setHold(false);
     for (const t of this.timers) clearTimeout(t);
     this.timers.clear();

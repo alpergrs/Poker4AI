@@ -12,6 +12,7 @@ import { Lobby, type WatchConn } from './lobby';
 import { checkGlb } from './models';
 import { createMailer, type Mailer } from './mailer';
 import { House } from './house';
+import { People, PlayError } from './people';
 
 export const VERSION = '0.2.0';
 
@@ -78,6 +79,7 @@ export interface App {
   lobby: Lobby;
   mailer: Mailer;
   house: House;
+  people: People;
   close(): Promise<void>;
 }
 
@@ -88,6 +90,7 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
   const db = new Db(dbFile);
   const lobby = new Lobby(cfg, db);
   const house = new House(cfg, db, lobby);
+  const people = new People(cfg, db, lobby);
   const modelDir = path.join(cfg.dataDir, 'models');
   mkdirSync(modelDir, { recursive: true });
   const nonces = new Map<string, number>(); // upload nonces -> expiry
@@ -344,6 +347,25 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
       return { ok: true };
     }
 
+    // ---- people tables
+    if (p === '/api/play' && m === 'GET') return people.state(needUser(req));
+    if (p === '/api/play/ratings') return { ratings: people.ratings() };
+    if (seg[1] === 'play' && seg.length === 3 && m === 'POST') {
+      const u = needUser(req);
+      const body = await readJson(req);
+      try {
+        if (seg[2] === 'sit') people.sit(u);
+        else if (seg[2] === 'leave') people.leave(u);
+        else if (seg[2] === 'refill') people.refill(u);
+        else if (seg[2] === 'move') return { ok: true, move: people.move(u, String(body.action ?? ''), Number(body.amount ?? 0)) };
+        else throw new HttpError(404, 'no such endpoint', 'not_found');
+      } catch (e) {
+        if (e instanceof PlayError) throw new HttpError(e.status, e.message, e.code);
+        throw e;
+      }
+      return people.state(u);
+    }
+
     if (p === '/api/limits') return { model: cfg.model, table: { ...cfg.table }, botsPerOwnerPerTable: cfg.maxBotsPerOwnerPerTable };
     if (p === '/api/tables') return { tables: lobby.summaries() };
     if (p === '/api/leaderboard') return { leaderboard: lobby.leaderboard() };
@@ -548,10 +570,11 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
   }
 
   return {
-    server, db, lobby, mailer, house,
+    server, db, lobby, mailer, house, people,
     close: () => new Promise<void>((resolve) => {
       clearInterval(heartbeat);
       house.close();
+      people.close();
       lobby.closeAll();
       for (const ws of [...botWss.clients, ...watchWss.clients]) ws.terminate();
       for (const res of streams) res.end();

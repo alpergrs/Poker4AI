@@ -1,5 +1,5 @@
 import type { BotServerMsg, LeaderRow, TableSummary, WatchEvent } from '../../shared/protocol';
-import { Table, type BotIdentity, type TableHooks } from '../engine/table';
+import { Table, type BotIdentity, type HandRecord, type TableHooks } from '../engine/table';
 import type { Config } from './config';
 import type { BotRow, Db } from './db';
 
@@ -12,6 +12,7 @@ export interface WatchConn extends Conn {
   tableId: string;
 }
 
+export type Room = 'bots' | 'people';
 const NAMES = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo', 'Foxtrot', 'Golf', 'Hotel', 'India', 'Juliett', 'Kilo', 'Lima', 'Mike', 'November', 'Oscar', 'Papa', 'Quebec', 'Romeo', 'Sierra', 'Tango'];
 
 /** All tables, and who receives what: spectators, seated bots, owners. */
@@ -22,26 +23,61 @@ export class Lobby {
   private botConns = new Map<string, Conn>();
   private botTable = new Map<string, string>();
   private ownerConns = new Map<string, number>();
-  private n = 0;
+  private n: Record<Room, number> = { bots: 0, people: 0 };
   /** owner of the house bots (see house.ts): no per-table limit, always shown online, not on the leaderboard */
   houseUserId?: string;
-  /** a bot sat down or left at some table (the house bots react at once) */
-  onSeatChange?: () => void;
+  /** a bot or person sat down or left at some table (the house bots and the people tables react at once) */
+  readonly seatListeners = new Set<() => void>();
+  /** a hand ended and was saved (the people tables settle chips and ELO) */
+  onHandComplete?: (rec: HandRecord) => void;
+  /** a signed-in account opened its first page, or closed its last one */
+  onPresence?: (userId: string, online: boolean) => void;
+  /** a spectator started watching a table (the people tables resend a pending turn) */
+  onWatch?: (conn: WatchConn) => void;
 
   constructor(private cfg: Config, private db: Db) {
-    this.createTable();
+    this.createTable('bots');
+    this.createTable('people');
   }
 
   // ------------------------------------------------------------------ tables
-  private createTable(): Table {
-    const i = this.n++;
-    const id = 't' + (i + 1);
-    const name = 'Table ' + (NAMES[i] ?? String(i + 1));
-    const t = new Table(id, name, this.cfg.table, this.hooks(id));
+  createTable(room: Room): Table {
+    const i = this.n[room]++;
+    const id = (room === 'bots' ? 't' : 'p') + (i + 1);
+    const name = room === 'bots' ? 'Table ' + (NAMES[i] ?? String(i + 1)) : 'Players ' + (NAMES[i] ?? String(i + 1));
+    const t = new Table(id, name, room === 'bots' ? this.cfg.table : this.cfg.people.table, this.hooks(id), room);
     this.tables.set(id, t);
     this.watchers.set(id, new Set());
     this.seated.set(id, new Set());
     return t;
+  }
+
+  roomTables(room: Room) {
+    return [...this.tables.values()].filter((t) => t.room === room);
+  }
+
+  /** close an empty table; its spectators move to the first table of the same room */
+  dropTable(id: string) {
+    const t = this.tables.get(id);
+    if (!t || t.playerCount > 0) return;
+    const to = this.roomTables(t.room).find((x) => x !== t);
+    if (!to) return;
+    t.close();
+    this.tables.delete(id);
+    this.seated.delete(id);
+    const ws = [...(this.watchers.get(id) ?? [])];
+    this.watchers.delete(id);
+    for (const w of ws) this.watch(w, to.id);
+  }
+
+  /** a private event to one account's pages that watch this table */
+  toUser(tableId: string, userId: string, ev: WatchEvent) {
+    for (const w of this.watchers.get(tableId) ?? []) if (w.userId === userId) w.send(ev);
+  }
+
+  /** a private event to all of one account's pages */
+  toUserEverywhere(userId: string, ev: WatchEvent) {
+    for (const ws of this.watchers.values()) for (const w of ws) if (w.userId === userId) w.send(ev);
   }
 
   private hooks(tableId: string): TableHooks {
@@ -59,9 +95,12 @@ export class Lobby {
         for (const w of this.watchers.get(tableId) ?? []) if (w.userId === ownerId) w.send(ev);
       },
       ownerOnline: (ownerId) => this.isOnline(ownerId),
-      handComplete: (rec) => this.db.saveHand(rec),
+      handComplete: (rec) => {
+        this.db.saveHand(rec);
+        this.onHandComplete?.(rec);
+      },
       rebuy: (botId) => this.db.addRebuy(botId),
-      seatChanged: () => this.onSeatChange?.(),
+      seatChanged: () => { for (const f of this.seatListeners) f(); },
     };
   }
 
@@ -81,9 +120,10 @@ export class Lobby {
   // ------------------------------------------------------------------ bots
   identity(b: BotRow): BotIdentity {
     const owner = this.db.userById(b.user_id)!;
+    const human = b.kind === 'player';
     return {
-      botId: b.id, botName: b.name, ownerId: owner.id, ownerName: owner.name, characterId: b.character_id, variant: b.variant,
-      ...(b.model_hash ? { modelUrl: `/models/${b.model_hash}.glb` } : {}), secret: b.secret,
+      botId: b.id, botName: human ? owner.name : b.name, ownerId: owner.id, ownerName: owner.name, characterId: b.character_id, variant: b.variant,
+      ...(b.model_hash ? { modelUrl: `/models/${b.model_hash}.glb` } : {}), secret: b.secret, ...(human ? { human: true } : {}),
     };
   }
 
@@ -133,30 +173,43 @@ export class Lobby {
       return { table: current, seat: current.join(id) };
     }
     let table: Table | undefined;
+    const house = b.user_id === this.houseUserId;
     if (tableId) {
       table = this.tables.get(tableId);
       if (!table) return { error: `no table ${tableId}` };
+      if (table.room === 'people' && !house) return { error: `${tableId} is a table for people, not bots` };
       if (table.freeSeats === 0) {
         // a real bot wants this table: a house bot makes room (it stands up after the current hand)
-        const house = b.user_id !== this.houseUserId && table.snapshot().seats.filter((s) => s.ownerId === this.houseUserId).pop();
-        if (house) {
-          table.leave(house.botId, 'made room');
+        const houseSeat = !house && table.snapshot().seats.filter((s) => s.ownerId === this.houseUserId).pop();
+        if (houseSeat) {
+          table.leave(houseSeat.botId, 'made room');
           return { error: `${tableId} is full; a house bot stands up after this hand to make room, send join again in a few seconds` };
         }
         return { error: `${tableId} is full` };
       }
       if (!roomFor(table)) return { error: `you already have ${lim} bots at ${tableId}; at most ${lim} bots of one account may sit at a table` };
     } else {
-      const open = [...this.tables.values()].filter((t) => t.freeSeats > 0 && roomFor(t)).sort((a, b) => b.playerCount - a.playerCount);
+      const open = this.roomTables('bots').filter((t) => t.freeSeats > 0 && roomFor(t)).sort((a, b) => b.playerCount - a.playerCount);
       table = open[0];
       if (!table) {
-        if (this.tables.size >= this.cfg.maxTables) return { error: 'all tables are full' };
-        table = this.createTable();
+        if (this.roomTables('bots').length >= this.cfg.maxTables) return { error: 'all tables are full' };
+        table = this.createTable('bots');
       }
     }
+    return this.seat(b, table);
+  }
+
+  /** a person sits down at a people table with their own chips */
+  seatPlayer(b: BotRow, table: Table, chips: number) {
+    if (this.tableOf(b.id)) return { error: 'already seated' };
+    return this.seat(b, table, chips);
+  }
+
+  private seat(b: BotRow, table: Table, stack?: number): { table: Table; seat: number } | { error: string } {
+    const id = this.identity(b);
     this.botTable.set(b.id, table.id);
     this.seated.get(table.id)!.add(b.id);
-    const seat = table.join(id);
+    const seat = table.join(id, stack);
     if (seat < 0) {
       this.botTable.delete(b.id);
       this.seated.get(table.id)!.delete(b.id);
@@ -165,8 +218,8 @@ export class Lobby {
     return { table, seat };
   }
 
-  leave(botId: string) {
-    this.tableOf(botId)?.leave(botId, 'left');
+  leave(botId: string, reason = 'left') {
+    this.tableOf(botId)?.leave(botId, reason);
   }
 
   /** bot settings changed (character, model, name): update the seat if seated */
@@ -187,13 +240,17 @@ export class Lobby {
     this.watchers.get(t.id)!.add(conn);
     conn.send(t.snapshot());
     if (conn.userId) for (const ev of t.ownerCards(conn.userId)) conn.send(ev);
+    this.onWatch?.(conn);
   }
 
   addWatcher(conn: WatchConn, tableId: string) {
     if (conn.userId) {
       const n = (this.ownerConns.get(conn.userId) ?? 0) + 1;
       this.ownerConns.set(conn.userId, n);
-      if (n === 1) for (const t of this.tables.values()) t.setPresence(conn.userId, true);
+      if (n === 1) {
+        for (const t of this.tables.values()) t.setPresence(conn.userId, true);
+        this.onPresence?.(conn.userId, true);
+      }
     }
     this.watch(conn, tableId);
   }
@@ -205,6 +262,7 @@ export class Lobby {
       if (n <= 0) {
         this.ownerConns.delete(conn.userId);
         for (const t of this.tables.values()) t.setPresence(conn.userId, false);
+        this.onPresence?.(conn.userId, false);
       } else this.ownerConns.set(conn.userId, n);
     }
   }

@@ -16,6 +16,8 @@ export interface SeatInfo {
   stack: number;
   /** URL of the bot's uploaded .glb model, if it has one */
   modelUrl?: string;
+  /** a person playing at a people table, not a bot */
+  human?: boolean;
 }
 
 /** State of the hand in progress, so a spectator joining mid-hand can draw the table */
@@ -52,7 +54,11 @@ export type WatchEvent =
   | { type: 'street'; handId: number; street: Street; board: Card[]; pot: number }
   | { type: 'showdown'; handId: number; reveals: { seat: number; cards: [Card, Card]; handName: string }[] }
   | { type: 'hand_end'; handId: number; pots: PotResult[]; stacks: { seat: number; stack: number }[] }
-  | { type: 'rebuy'; seat: number; stack: number };
+  | { type: 'rebuy'; seat: number; stack: number }
+  /** people tables, only to that person: it is your move */
+  | { type: 'my_turn'; handId: number; seat: number; deadline: number; toCall: number; canCheck: boolean; canRaise: boolean; minRaiseTo: number; maxRaiseTo: number; pot: number; stack: number; bet: number }
+  /** people tables, only to that person: your seat, chips or rating changed (moved table, stood up, ELO) */
+  | { type: 'my_status'; reason: string };
 
 export interface LeaderRow {
   botId: string;
@@ -79,6 +85,10 @@ export interface TableSummary {
   seats: number;
   players: number;
   handId: number | null;
+  /** 'bots' (bots play) or 'people' (people play, house bots may fill in) */
+  room: 'bots' | 'people';
+  /** people seated (people tables) */
+  people?: number;
 }
 
 // ---------------------------------------------------------------- bot socket (WS /bot)

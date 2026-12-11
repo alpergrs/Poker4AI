@@ -28,6 +28,17 @@ export interface Config {
   table: TableConfig;
   /** house bots fill a table with a waiting bot up to fillTo players after delayMs; fillTo 0 turns them off */
   house: { fillTo: number; delayMs: number };
+  /** people tables: a person's chips, refills and the ELO guards */
+  people: {
+    table: TableConfig;
+    maxTables: number;
+    /** wait after a bust before the chips can be refilled */
+    refillCooldownMs: number;
+    /** most ELO points one person can pass to another in a UTC day */
+    dailyPairCap: number;
+    /** how long a person whose pages are all closed keeps the seat */
+    graceMs: number;
+  };
   model: { maxBytes: number; maxTriangles: number; maxTexture: number; maxMaterials: number; maxExtent: number };
 }
 
@@ -57,6 +68,18 @@ export function loadConfig(over: Partial<Config> = {}): Config {
       handEndDelayMs: num('HAND_END_DELAY_MS', 3500),
       betweenHandsMs: num('BETWEEN_HANDS_MS', 2000),
       maxStrikes: num('MAX_STRIKES', 3),
+    },
+    people: {
+      table: {
+        sb: num('SMALL_BLIND', 10), bb: num('BIG_BLIND', 20), buyIn: num('PEOPLE_BUY_IN', 2000), seats: 6,
+        turnMs: num('PEOPLE_TURN_MS', 30000), actionDelayMs: num('ACTION_DELAY_MS', 700), streetDelayMs: num('STREET_DELAY_MS', 1400),
+        handEndDelayMs: num('HAND_END_DELAY_MS', 3500), betweenHandsMs: num('BETWEEN_HANDS_MS', 2000), maxStrikes: num('MAX_STRIKES', 3),
+        sitOutAfter: 2,
+      },
+      maxTables: num('PEOPLE_MAX_TABLES', 10),
+      refillCooldownMs: num('PEOPLE_REFILL_COOLDOWN_MS', 5 * 60_000),
+      dailyPairCap: num('PEOPLE_DAILY_PAIR_CAP', 48),
+      graceMs: num('PEOPLE_GRACE_MS', 20_000),
     },
     house: {
       fillTo: Math.max(0, Math.min(6, num('HOUSE_FILL_TO', 5))),
