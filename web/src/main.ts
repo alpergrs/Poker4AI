@@ -128,6 +128,7 @@ async function startLive() {
       meEl.querySelector('.signout')?.addEventListener('click', () => void account.logout());
       const changed = hud.ownerId !== (me?.userId ?? '');
       hud.ownerId = me?.userId ?? '';
+      table.setViewer(me?.userId ?? '');
       play.setSignedIn(!!me);
       void bots;
       picker.setBots(pickerBots(), pickFor);

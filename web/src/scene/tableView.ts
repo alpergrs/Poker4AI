@@ -163,6 +163,23 @@ export class TableView {
 
     SEAT_ANGLES.forEach((angle, seat) => this.seats.push(this.makeSeat(seat, angle)));
 
+    // the POV button: shown only while the viewer has a seat at this table
+    const pov = document.createElement('button');
+    pov.className = 'pov-btn hidden';
+    container.appendChild(pov);
+    pov.addEventListener('click', () => this.togglePov());
+    this.onPovChange = (available, on) => {
+      pov.classList.toggle('hidden', !available);
+      pov.classList.toggle('on', on);
+      pov.innerHTML = on ? '<span class="pov-ico">◎</span> Table view' : '<span class="pov-ico">◉</span> My view';
+      pov.title = on ? 'Back to the view from above (V)' : 'See the table from your seat, wide angle (V)';
+    };
+    window.addEventListener('keydown', (e) => {
+      if (!this.active || e.key.toLowerCase() !== 'v' || e.ctrlKey || e.metaKey || e.altKey) return;
+      if ((e.target as HTMLElement)?.closest('input, textarea, select')) return;
+      if (this.mySeat()) this.togglePov();
+    });
+
     new ResizeObserver(() => this.resize()).observe(container);
     this.resize();
     this.renderer.setAnimationLoop(() => this.frame());
@@ -907,10 +924,90 @@ export class TableView {
     this.renderer.setSize(w, h);
     this.camera.aspect = w / h;
     // pull back on narrow screens so the whole table fits
-    this.camera.fov = w / h < 1 ? 60 : w / h < 1.4 ? 46 : 40;
+    this.orbitFov = w / h < 1 ? 60 : w / h < 1.4 ? 46 : 40;
+    // POV: about 100 degrees across, whatever the shape of the screen
+    this.povFov = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(50)) / (w / h))), 58, 100);
+    this.camera.fov = THREE.MathUtils.lerp(this.orbitFov, this.povFov, easeInOutCubic(this.povMix));
     this.liftTo = this.liftGoal();
     this.liftNow = this.liftTo;
     this.applyLift();
+  }
+
+  // ------------------------------------------------------------ POV: the view from your own seat
+  private orbitFov = 40;
+  private povFov = 75;
+  /** 0 = the usual view from above, 1 = from your seat; slides between the two */
+  private povMix = 0;
+  /** the viewer wants the view from their seat (whenever they have one at this table) */
+  private povWanted = localStorage.getItem('p4ai.pov') === '1';
+  private viewerId = '';
+  private povSeat?: SeatView;
+  private readonly orbitPos = new THREE.Vector3();
+  private readonly orbitTarget = new THREE.Vector3();
+  private readonly povEye = new THREE.Vector3();
+  private readonly povLook = new THREE.Vector3();
+  private readonly look = new THREE.Vector3();
+  /** called when the POV button should appear or change: (has a seat here, showing POV) */
+  onPovChange?: (available: boolean, on: boolean) => void;
+  private povShown = '';
+
+  /** the signed-in person, so the view knows which seat is theirs */
+  setViewer(userId: string) { this.viewerId = userId; }
+
+  togglePov() {
+    this.povWanted = !this.povWanted;
+    localStorage.setItem('p4ai.pov', this.povWanted ? '1' : '0');
+    this.updatePov(0);
+  }
+
+  /** the viewer's seat: the person themself, else one of their bots */
+  private mySeat() {
+    if (!this.viewerId) return undefined;
+    const mine = this.seats.filter((s) => s.info?.ownerId === this.viewerId);
+    return mine.find((s) => s.info?.human) ?? mine[0];
+  }
+
+  /** runs every frame: moves the camera between the usual view and the seat; true while it is in charge */
+  private updatePov(dt: number) {
+    const seat = this.mySeat();
+    const on = this.povWanted && !!seat;
+    const shown = `${!!seat}/${on}`;
+    if (shown !== this.povShown) { this.povShown = shown; this.onPovChange?.(!!seat, on); }
+    if (on) this.povSeat = seat;
+    if (on && this.povMix === 0) {
+      // leaving the usual view: remember it, to come back to it
+      this.orbitPos.copy(this.camera.position);
+      this.orbitTarget.copy(this.controls.target);
+      this.controls.enabled = false;
+    }
+    const goal = on ? 1 : 0;
+    if (this.povMix !== goal) {
+      const step = dt * 1.4;
+      this.povMix = Math.abs(goal - this.povMix) <= step ? goal : this.povMix + Math.sign(goal - this.povMix) * step;
+    }
+    // hide your own character while looking out of its eyes
+    for (const sv of this.seats) if (sv.character) sv.character.object.visible = !(this.povMix > 0.35 && sv === this.povSeat);
+    if (this.povMix === 0) {
+      if (!this.controls.enabled) {
+        this.camera.position.copy(this.orbitPos);
+        this.controls.target.copy(this.orbitTarget);
+        this.camera.fov = this.orbitFov;
+        this.camera.updateProjectionMatrix();
+        this.controls.enabled = true;
+      }
+      return false;
+    }
+    const sv = this.povSeat!;
+    // eyes a little in front of the chair's back, looking just past the middle of the table
+    this.povEye.copy(sv.charPos).multiplyScalar(0.9).setY(1.5);
+    this.povLook.copy(sv.charPos).multiplyScalar(-0.15).setY(TABLE_Y);
+    const e = easeInOutCubic(this.povMix);
+    this.camera.position.lerpVectors(this.orbitPos, this.povEye, e);
+    this.look.lerpVectors(this.orbitTarget, this.povLook, e);
+    this.camera.lookAt(this.look);
+    this.camera.fov = THREE.MathUtils.lerp(this.orbitFov, this.povFov, e);
+    this.camera.updateProjectionMatrix();
+    return true;
   }
 
   /** the point the camera turns around when the picture is not moved */
@@ -953,7 +1050,8 @@ export class TableView {
   private liftTo = 0;
   private liftGoal() {
     // phones: down, so the far seats clear the Play card (the hole cards sit below the 3D view there)
-    if (this.container.clientWidth < 700) return -0.1;
+    // (not from your own seat: there the table is already in the middle of the picture)
+    if (this.container.clientWidth < 700) return this.povWanted && this.mySeat() ? 0 : -0.1;
     // up while the viewer's own hole cards are shown over the bottom of the view, so they do not
     // cover the near seats; otherwise down, so the empty floor in front of the table goes away
     return this.container.closest('.view-table')?.querySelector('.owner-hud .oh-bot') ? 0.08 : -0.06;
@@ -1023,8 +1121,10 @@ export class TableView {
     for (const sv of this.seats) sv.character?.update(dt);
     this.walkRail(dt);
     if (!this.active) return;
-    this.controls.update();
-    this.clampPan(dt);
+    if (!this.updatePov(dt)) {
+      this.controls.update();
+      this.clampPan(dt);
+    }
     if (this.frameNo % 10 === 0) this.liftTo = this.liftGoal();
     if (this.liftNow !== this.liftTo) {
       const d = this.liftTo - this.liftNow;
@@ -1039,7 +1139,8 @@ export class TableView {
     const narrow = w < 700;
     for (const sv of this.seats) {
       // on phones the side seats also go below, otherwise their plates collide with the back seats
-      const below = sv.front || (narrow && Math.abs(Math.sin(sv.angle)) < 0.5);
+      // (from your own seat every plate goes above its head)
+      const below = this.povMix < 0.5 && (sv.front || (narrow && Math.abs(Math.sin(sv.angle)) < 0.5));
       sv.label.classList.toggle('below', below);
       if (below) {
         head.copy(sv.charPos).multiplyScalar(1.08).setY(0.02);
@@ -1049,6 +1150,8 @@ export class TableView {
         if (this.frameNo % 15 === sv.seat) this.measurePlate(sv);
         this.placeAbove(sv, w, h, w < 900 ? 54 : 78);
       }
+      // your own plate would sit on your nose
+      if (this.povMix > 0.35 && sv === this.povSeat) sv.label.style.visibility = 'hidden';
       if (sv.turnDeadline > wall) {
         const frac = (sv.turnDeadline - wall) / (sv.turnDeadline - sv.turnStart);
         sv.el.timer.style.width = `${frac * 100}%`;

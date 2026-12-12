@@ -452,6 +452,14 @@ main { flex: 1; min-height: 0; position: relative; }
   .act-bar { position: fixed; left: 6px; right: 6px; bottom: calc(6px + env(safe-area-inset-bottom)); width: auto; }
   .view-table.playing:has(.act-bar:not(.hidden)) .owner-hud { bottom: 170px; }
 }
+.pov-btn { position: absolute; left: 14px; top: 14px; z-index: 4; display: flex; align-items: center; gap: 6px; background: rgba(12, 15, 22, 0.88); border: 1px solid var(--line); border-radius: 10px; padding: 7px 12px; font-size: 13px; font-weight: 800; color: var(--text); box-shadow: 0 4px 16px rgba(0,0,0,0.3); }
+.pov-btn:hover { border-color: var(--gold); }
+.pov-btn.on { border-color: var(--gold); color: var(--gold); }
+.pov-ico { font-size: 15px; line-height: 1; }
+@media (max-width: 700px) {
+  /* bottom left: the Play card covers the top, and the hole cards sit below the 3D view on phones */
+  .pov-btn { left: 8px; top: auto; bottom: 8px; padding: 6px 10px; font-size: 12px; }
+}
 .rail-label { position: absolute; left: 0; top: 0; font-size: 10.5px; font-weight: 700; color: #d8d4c8; background: rgba(12, 15, 22, 0.7); border-radius: 6px; padding: 1px 6px; white-space: nowrap; pointer-events: none; }
 /* the Play card sits top right: the last move and showdown go below it */
 .view-table.playing .side-info { top: max(30%, 250px); }
