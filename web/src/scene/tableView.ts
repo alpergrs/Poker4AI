@@ -12,6 +12,8 @@ import { sound, type Call } from '../audio/sound';
 const RX = 2.4;
 const RZ = 1.35;
 const TABLE_Y = 0.78;
+/** how long the last showdown stays up at most (it goes sooner when you make your next move) */
+const SHOWDOWN_MS = 25_000;
 const CARD_Y = TABLE_Y + 0.004;
 const SEAT_ANGLES = [120, 180, 240, 300, 0, 60].map((d) => (d * Math.PI) / 180);
 /** the rail: where people who watch a people table stand, at the back of the room (centre first) */
@@ -94,9 +96,10 @@ export class TableView {
   private potLabel: HTMLDivElement;
   /** the last move at the table, big on the right: "BluffGPT / RAISE 120" */
   private lastAction: HTMLDivElement;
-  /** everybody's shown cards from the last showdown, under the last move; kept until the next hand's first move */
+  /** everybody's shown cards from the last showdown, under the last move; kept until your next move or SHOWDOWN_MS */
   private showdown: HTMLDivElement;
   private showdownHand = 0;
+  private showdownAt = 0;
   private board: THREE.Mesh[] = [];
   private potPile?: THREE.Group;
   private potAmount = 0;
@@ -520,6 +523,7 @@ export class TableView {
 
   private showShowdown(ev: Extract<WatchEvent, { type: 'showdown' }>) {
     this.showdownHand = ev.handId;
+    this.showdownAt = performance.now();
     const esc = (t: string) => t.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
     this.showdown.innerHTML = `<div class="sd-title">Showdown · hand #${ev.handId}</div>` + ev.reveals.map((r) => {
       const name = this.seats[r.seat]?.info?.botName ?? `Seat ${r.seat + 1}`;
@@ -826,8 +830,9 @@ export class TableView {
   }
 
   private onAction(ev: Extract<WatchEvent, { type: 'action' }>) {
-    // the last showdown stays up until the next hand's first real move (blinds do not count)
-    if (this.showdownHand && ev.handId !== this.showdownHand && !ev.action.startsWith('post')) this.hideShowdown();
+    // the last showdown stays up until your own first real move in a later hand (blinds do not
+    // count), or SHOWDOWN_MS; see frame()
+    if (this.showdownHand && ev.handId !== this.showdownHand && !ev.action.startsWith('post') && ev.seat === this.mySeat()?.seat) this.hideShowdown();
     const sv = this.seats[ev.seat];
     sv.turnDeadline = 0;
     sv.label.classList.remove('turn');
@@ -1120,6 +1125,7 @@ export class TableView {
     this.tweens.tick(now / 1000);
     for (const sv of this.seats) sv.character?.update(dt);
     this.walkRail(dt);
+    if (this.showdownHand && now - this.showdownAt > SHOWDOWN_MS) this.hideShowdown();
     if (!this.active) return;
     if (!this.updatePov(dt)) {
       this.controls.update();
