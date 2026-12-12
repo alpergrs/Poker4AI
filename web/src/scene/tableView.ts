@@ -903,11 +903,26 @@ export class TableView {
     this.camera.aspect = w / h;
     // pull back on narrow screens so the whole table fits
     this.camera.fov = w / h < 1 ? 60 : w / h < 1.4 ? 46 : 40;
-    // shift the picture up so the owner's card overlay at the bottom does not cover the table.
-    // On phones that overlay sits below the 3D view instead, and the Play card covers the top:
-    // shift the picture down there, so the far seats clear the card and less empty floor shows.
-    const lift = w < 700 ? -Math.round(h * 0.1) : Math.round(h * 0.08);
-    this.camera.setViewOffset(w, h, 0, lift, w, h);
+    this.liftTo = this.liftGoal();
+    this.liftNow = this.liftTo;
+    this.applyLift();
+  }
+
+  /** vertical shift of the picture, as a share of its height (positive moves it up) */
+  private liftNow = 0;
+  private liftTo = 0;
+  private liftGoal() {
+    // phones: down, so the far seats clear the Play card (the hole cards sit below the 3D view there)
+    if (this.container.clientWidth < 700) return -0.1;
+    // up while the viewer's own hole cards are shown over the bottom of the view, so they do not
+    // cover the near seats; otherwise down, so the empty floor in front of the table goes away
+    return this.container.closest('.view-table')?.querySelector('.owner-hud .oh-bot') ? 0.08 : -0.06;
+  }
+  private applyLift() {
+    const w = this.container.clientWidth;
+    const h = this.container.clientHeight;
+    if (!w || !h) return;
+    this.camera.setViewOffset(w, h, 0, Math.round(h * this.liftNow), w, h);
     this.camera.updateProjectionMatrix();
   }
 
@@ -969,6 +984,12 @@ export class TableView {
     this.walkRail(dt);
     if (!this.active) return;
     this.controls.update();
+    if (this.frameNo % 10 === 0) this.liftTo = this.liftGoal();
+    if (this.liftNow !== this.liftTo) {
+      const d = this.liftTo - this.liftNow;
+      this.liftNow = Math.abs(d) < 0.002 ? this.liftTo : this.liftNow + d * Math.min(1, dt * 3);
+      this.applyLift();
+    }
 
     const w = this.container.clientWidth;
     const h = this.container.clientHeight;
