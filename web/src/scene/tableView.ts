@@ -1104,20 +1104,22 @@ export class TableView {
     const cardH = visH * (narrow ? 0.27 : 0.3);
     const scale = cardH / CARD_D;
     const cardW = CARD_W * scale;
-    if (this.heldX < 0 || this.frameNo % 15 === 0) {
-      // left of the board box when it sits over the 3D view (computers); in the middle on phones
+    const pxW = (cardW / visW) * w;
+    if (narrow) {
+      // phones: off to the right and lower, so the middle of the table stays clear
+      // (set before x is worked out: setting it after made the cards jump for one frame in every 15)
+      this.heldX = w - pxW * 0.95;
+    } else if (this.heldX < 0 || this.frameNo % 15 === 0) {
+      // computers: left of the board box when it sits over the 3D view, else in the middle
       const board = this.container.closest('.view-table')?.querySelector<HTMLElement>('.owner-hud .board-strip');
       const cr = this.container.getBoundingClientRect();
       const br = board?.getBoundingClientRect();
-      const pxW = (cardW / visW) * w;
       this.heldX = br && br.width && br.top < cr.bottom - 10 && br.bottom > cr.top
         ? Math.max(pxW * 0.9, br.left - cr.left - pxW * 0.85)
         : w / 2;
     }
     const x = (this.heldX / w * 2 - 1) * (visW / 2);
-    // phones: off to the right and lower, so the middle of the table stays clear
     const y = -visH / 2 + cardH * (narrow ? 0.34 : 0.42);
-    if (narrow) this.heldX = w - (cardW / visW) * w * 0.95;
     const rise = Math.min(1, (this.povMix - 0.6) / 0.4);
     this.held.forEach((m, i) => {
       const side = i === 0 ? -1 : 1;
