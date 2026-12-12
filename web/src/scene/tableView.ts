@@ -140,9 +140,14 @@ export class TableView {
     this.camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
     this.camera.position.set(0, 4.9, 6.6);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
-    this.controls.target.set(0, 0.45, 0.55);
+    this.controls.target.copy(this.home);
     this.controls.enableDamping = true;
-    this.controls.enablePan = false;
+    // the middle (or right) button and two fingers move the picture, by at most a quarter of the
+    // view (see clampPan); a double-click puts it back in the middle
+    this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN };
+    this.controls.screenSpacePanning = true;
+    this.renderer.domElement.addEventListener('dblclick', () => { this.panHome = true; });
+    this.controls.addEventListener('start', () => { this.panHome = false; });
     this.controls.minDistance = 3;
     this.controls.maxDistance = 13;
     this.controls.minPolarAngle = 0.2;
@@ -908,6 +913,41 @@ export class TableView {
     this.applyLift();
   }
 
+  /** the point the camera turns around when the picture is not moved */
+  private readonly home = new THREE.Vector3(0, 0.45, 0.55);
+  /** after a double-click: slide the picture back to the middle */
+  private panHome = false;
+  private readonly panAxes = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+  private readonly panOff = new THREE.Vector3();
+  /** keep a moved picture within a quarter of the view's width and height of the middle */
+  private clampPan(dt: number) {
+    const target = this.controls.target;
+    const off = this.panOff.subVectors(target, this.home);
+    if (off.lengthSq() < 1e-8) { if (this.panHome) { this.panHome = false; } return; }
+    const [right, up, fwd] = this.panAxes;
+    this.camera.updateMatrixWorld();
+    right.setFromMatrixColumn(this.camera.matrixWorld, 0);
+    up.setFromMatrixColumn(this.camera.matrixWorld, 1);
+    fwd.setFromMatrixColumn(this.camera.matrixWorld, 2);
+    const visH = 2 * this.camera.position.distanceTo(target) * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    const visW = visH * this.camera.aspect;
+    const lim = (v: number, max: number) => Math.min(max, Math.max(-max, v));
+    let x = lim(off.dot(right), visW * 0.25);
+    let y = lim(off.dot(up), visH * 0.25);
+    let z = lim(off.dot(fwd), visH * 0.25);
+    if (this.panHome) {
+      const k = Math.max(0, 1 - dt * 6);
+      x *= k; y *= k; z *= k;
+      if (Math.hypot(x, y, z) < 0.005) { x = y = z = 0; this.panHome = false; }
+    }
+    const want = right.multiplyScalar(x).add(up.multiplyScalar(y)).add(fwd.multiplyScalar(z));
+    const delta = want.sub(off);
+    if (delta.lengthSq() < 1e-10) return;
+    // move the camera along with the target, so the angle of view does not change
+    target.add(delta);
+    this.camera.position.add(delta);
+  }
+
   /** vertical shift of the picture, as a share of its height (positive moves it up) */
   private liftNow = 0;
   private liftTo = 0;
@@ -984,6 +1024,7 @@ export class TableView {
     this.walkRail(dt);
     if (!this.active) return;
     this.controls.update();
+    this.clampPan(dt);
     if (this.frameNo % 10 === 0) this.liftTo = this.liftGoal();
     if (this.liftNow !== this.liftTo) {
       const d = this.liftTo - this.liftNow;
