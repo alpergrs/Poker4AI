@@ -45,6 +45,11 @@ export class PlayView {
   private refillAt = 0;
   private poll?: ReturnType<typeof setInterval>;
   private raiseTo = 0;
+  /** the card folded to one line (the default on phones, where it would cover the far seats) */
+  private mini = (() => {
+    const saved = localStorage.getItem('p4ai.playCardMini');
+    return saved ? saved === '1' : matchMedia('(max-width: 700px)').matches;
+  })();
 
   constructor(stage: HTMLElement, private hooks: { watch(tableId: string): void; pickCharacter(botId: string): void; changed(): void }) {
     this.card.className = 'play-card hidden';
@@ -181,11 +186,20 @@ export class PlayView {
       if (d && open) d.open = true;
       return true;
     };
+    c.classList.toggle('mini', this.mini);
+    const toggle = `<button class="pc-toggle" title="${this.mini ? 'Show more' : 'Fold this card to one line'}" aria-label="${this.mini ? 'Show more' : 'Show less'}">${this.mini ? '▾' : '▴'}</button>`;
+    const bindToggle = () => c.querySelector('.pc-toggle')?.addEventListener('click', () => {
+      this.mini = !this.mini;
+      localStorage.setItem('p4ai.playCardMini', this.mini ? '1' : '0');
+      this.render();
+    });
     if (!this.signedIn) {
-      draw(`
-        <div class="pc-title">Play yourself</div>
+      if (draw(this.mini
+        ? `<div class="pc-mini"><span class="pc-mini-t">Play yourself</span><a class="pc-btn primary-sm" href="#account">Sign in</a>${toggle}</div>`
+        : `
+        <div class="pc-head"><div class="pc-title">Play yourself</div>${toggle}</div>
         <p class="pc-text">Sit at a table with other people. Everyone starts with <b>2,000 chips</b> and a rating of <b>1000 ELO</b>.</p>
-        <a class="pc-btn primary-sm" href="#account">Sign in to play</a>`);
+        <a class="pc-btn primary-sm" href="#account">Sign in to play</a>`)) bindToggle();
       return;
     }
     const s = this.state;
@@ -213,14 +227,22 @@ export class PlayView {
     }
     const hist = s.history.slice(0, 4).map((h) => `
       <li><span class="${h.delta >= 0 ? 'pos' : 'neg'}">${h.delta >= 0 ? '+' : ''}${h.delta}</span> ${esc(h.kind === 'double' ? 'doubled' : h.kind === 'bust' ? 'busted' : 'share')} · ${esc(h.detail)}</li>`).join('');
-    const changed = draw(`
+    const note = this.note ? `<div class="pc-note ${this.noteCls}">${esc(this.note)}</div>` : '';
+    const changed = draw(this.mini ? `
+      <div class="pc-mini">
+        <span class="oh-stack">${fmt(p.chips)}</span>
+        <span class="pc-mini-elo" title="Your ELO rating">${p.elo} <small>ELO</small></span>
+        ${s.seat?.leaving ? '<span class="pc-mini-t">leaving</span>' : s.waitingFor ? '<span class="pc-mini-t">waiting</span>' : ''}
+        ${action}${toggle}
+      </div>${note}` + (this.busy ? '<!--busy-->' : '') : `
       <div class="pc-head">
         <div><div class="pc-name">${esc(p.name)}</div><div class="pc-where">${where}</div></div>
         <div class="pc-elo" title="Your ELO rating"><span>${p.elo}</span><small>ELO</small></div>
+        ${toggle}
       </div>
       <div class="pc-chips"><span class="oh-stack">${fmt(p.chips)}</span><span class="pc-next">next doubling at ${fmt(p.nextMilestone)}</span></div>
       <div class="pc-actions">${action}<button class="link pc-char">Change character</button></div>
-      ${this.note ? `<div class="pc-note ${this.noteCls}">${esc(this.note)}</div>` : ''}
+      ${note}
       ${hist ? `<ul class="pc-hist">${hist}</ul>` : ''}
       <details class="pc-rules"><summary>How chips and ELO work</summary>
         <p>Chips are play money with no cash value. They stay yours between visits. When they run out you can refill ${fmt(s.rules.buyIn)} after ${Math.round(s.rules.refillCooldownMs / 60000)} minutes.</p>
@@ -230,7 +252,8 @@ export class PlayView {
         <p>One person can pass another at most ${s.rules.dailyPairCap} points a day. You get ${Math.round(s.rules.turnMs / 1000)} seconds a move; miss ${s.rules.sitOutAfter} in a row and you are stood up.</p>
       </details>` + (this.busy ? '<!--busy-->' : ''));
     if (!changed) return;
-    c.querySelectorAll<HTMLButtonElement>('button').forEach((b) => { if (this.busy) b.disabled = true; });
+    c.querySelectorAll<HTMLButtonElement>('button:not(.pc-toggle)').forEach((b) => { if (this.busy) b.disabled = true; });
+    bindToggle();
     c.querySelector('.pc-sit')?.addEventListener('click', () => void this.post('api/play/sit'));
     c.querySelector('.pc-leave')?.addEventListener('click', () => void this.post('api/play/leave'));
     c.querySelector('.pc-refill-now')?.addEventListener('click', () => void this.post('api/play/refill'));

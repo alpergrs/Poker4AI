@@ -903,9 +903,10 @@ export class TableView {
     this.camera.aspect = w / h;
     // pull back on narrow screens so the whole table fits
     this.camera.fov = w / h < 1 ? 60 : w / h < 1.4 ? 46 : 40;
-    // shift the picture up so the owner's card overlay at the bottom does not cover the table
-    // (on phones the overlay sits below the 3D view instead, so no lift there)
-    const lift = w < 700 ? 0 : Math.round(h * 0.08);
+    // shift the picture up so the owner's card overlay at the bottom does not cover the table.
+    // On phones that overlay sits below the 3D view instead, and the Play card covers the top:
+    // shift the picture down there, so the far seats clear the card and less empty floor shows.
+    const lift = w < 700 ? -Math.round(h * 0.1) : Math.round(h * 0.08);
     this.camera.setViewOffset(w, h, 0, lift, w, h);
     this.camera.updateProjectionMatrix();
   }

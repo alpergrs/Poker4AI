@@ -280,7 +280,6 @@ main { flex: 1; min-height: 0; position: relative; }
   .seat-label .sl-bot { font-size: 11px; padding-top: 4px; }
   .seat-label .sl-owner { font-size: 9.5px; }
   .seat-label .sl-stack { font-size: 11px; padding-bottom: 4px; }
-  .seat-label { margin-top: -56px; }
   .seat-label.below { margin-top: 4px; }
   .seat-label .sl-cards { font-size: 12px; }
   .picker { flex-direction: column-reverse; }
@@ -411,6 +410,18 @@ main { flex: 1; min-height: 0; position: relative; }
 .pc-rules { margin-top: 10px; font-size: 11.5px; color: #c9ccd3; }
 .pc-rules summary { cursor: pointer; color: var(--muted); font-weight: 700; }
 .pc-rules p { margin: 6px 0 0; line-height: 1.45; }
+.pc-head > div:first-child { flex: 1; min-width: 0; }
+.pc-toggle { flex: none; width: 28px; height: 28px; padding: 0; border-radius: 8px; border: 1px solid var(--line); background: #161b26; color: var(--muted); font-size: 13px; line-height: 1; }
+.pc-toggle:hover { color: var(--text); }
+.play-card.mini { width: auto; padding: 6px 8px 6px 12px; }
+.pc-mini { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+.pc-mini .oh-stack { font-size: 16px; }
+.pc-mini-elo { font-weight: 900; color: var(--gold); font-variant-numeric: tabular-nums; }
+.pc-mini-elo small { font-size: 9.5px; letter-spacing: 1px; color: var(--muted); font-weight: 800; }
+.pc-mini-t { color: var(--muted); font-size: 12px; font-weight: 700; }
+.pc-mini .pc-btn { padding: 5px 11px; }
+.pc-mini .pc-toggle { margin-left: auto; }
+.play-card.mini .pc-note { margin-top: 6px; }
 
 .act-bar { position: absolute; right: 16px; bottom: 16px; z-index: 4; width: 360px; background: rgba(12, 15, 22, 0.95); border: 1px solid var(--gold); border-radius: 14px; padding: 10px 12px 12px; box-shadow: 0 0 28px rgba(232, 198, 106, 0.25); animation: laPop 0.3s cubic-bezier(.2,.8,.3,1.3) both; }
 .ab-top { display: flex; align-items: baseline; gap: 8px; font-size: 12.5px; }
@@ -436,9 +447,13 @@ main { flex: 1; min-height: 0; position: relative; }
 @media (max-width: 700px) {
   .play-card { left: 8px; top: 8px; width: auto; right: 8px; padding: 9px 11px; }
   .play-card .pc-rules, .play-card .pc-hist { display: none; }
-  .act-bar { left: 8px; right: 8px; bottom: 8px; width: auto; }
+  /* on phones the action bar sits at the bottom of the screen, under the hole cards, not over the table */
+  .act-bar { position: fixed; left: 6px; right: 6px; bottom: calc(6px + env(safe-area-inset-bottom)); width: auto; }
   .view-table.playing:has(.act-bar:not(.hidden)) .owner-hud { bottom: 170px; }
 }
 .rail-label { position: absolute; left: 0; top: 0; font-size: 10.5px; font-weight: 700; color: #d8d4c8; background: rgba(12, 15, 22, 0.7); border-radius: 6px; padding: 1px 6px; white-space: nowrap; pointer-events: none; }
 /* the Play card sits top right: the last move and showdown go below it */
 .view-table.playing .side-info { top: max(30%, 250px); }
+@media (max-width: 700px) {
+  .view-table.playing .side-info { top: 54px; }
+}
