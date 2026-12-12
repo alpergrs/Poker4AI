@@ -110,7 +110,10 @@ export class House {
       }
 
       // too many house bots (real bots arrived, or everyone else left): the newest ones stand up
-      for (const s of house.slice(want).reverse()) this.lobby.leave(s.botId);
+      // (at a people table the ones in corner seats go first, so the corners are free for people)
+      const end = (s: { seat: number }) => (s.seat === 1 || s.seat === 4 ? 1 : 0);
+      const keep = t.room === 'people' ? [...house].sort((a, b) => end(b) - end(a)) : house;
+      for (const s of keep.slice(want).reverse()) this.lobby.leave(s.botId);
 
       // While the first house bots are due, real bots do not start without them: two bots that sit
       // down within the delay wait for the first one's countdown and then play with the house.

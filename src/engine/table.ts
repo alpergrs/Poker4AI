@@ -159,6 +159,19 @@ export class Table {
   }
 
   // ------------------------------------------------------------------ seats
+  /**
+   * Which free seat to take first. At six seats, 1 and 4 are the two ends of the oval table; from
+   * there the view from your own seat looks along the table, so people take a corner seat first
+   * (the two nearest the usual camera, then the far two) and bots at a people table take the ends.
+   */
+  private seatOrder(id: BotIdentity): number[] {
+    const all = this.seats.map((_, i) => i);
+    if (this.seats.length !== 6) return all;
+    if (id.human) return [5, 0, 3, 2, 4, 1];
+    if (this.room === 'people') return [4, 1, 5, 0, 3, 2];
+    return all;
+  }
+
   /** Seat a bot, or reconnect it to its seat. Returns the seat or -1 if full. */
   join(id: BotIdentity, stack = this.cfg.buyIn): number {
     const existing = this.seatOf(id.botId);
@@ -175,7 +188,7 @@ export class Table {
       this.maybeStart();
       return existing;
     }
-    const seat = this.seats.findIndex((s) => !s);
+    const seat = this.seatOrder(id).find((i) => !this.seats[i]) ?? -1;
     if (seat < 0) return -1;
     this.seats[seat] = { id, stack, connected: true, leaving: false, timeouts: 0 };
     this.hooks.publish({ type: 'seat_update', seat: this.seatInfo(seat) });

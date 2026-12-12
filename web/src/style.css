@@ -303,7 +303,7 @@ main { flex: 1; min-height: 0; position: relative; }
   .pi-view { height: 120px; }
   .topbar { gap: 12px; padding: 0 12px; }
   .mock-badge { display: none; }
-  .stage { order: 0; height: 52%; }
+  .stage { order: 0; height: 60%; }
   .owner-hud { order: 1; position: static; transform: none; justify-content: center; flex-wrap: wrap; gap: 6px 8px; padding: 6px 8px 8px; background: #0e1118; border-top: 1px solid var(--line); }
   .board-strip { order: -1; flex-basis: 100%; display: flex; align-items: center; justify-content: center; gap: 10px; padding: 4px 8px; background: none; border: none; }
   .bs-title { display: none; }
@@ -452,13 +452,21 @@ main { flex: 1; min-height: 0; position: relative; }
   .act-bar { position: fixed; left: 6px; right: 6px; bottom: calc(6px + env(safe-area-inset-bottom)); width: auto; }
   .view-table.playing:has(.act-bar:not(.hidden)) .owner-hud { bottom: 170px; }
 }
-.pov-btn { position: absolute; left: 14px; top: 14px; z-index: 4; display: flex; align-items: center; gap: 6px; background: rgba(12, 15, 22, 0.88); border: 1px solid var(--line); border-radius: 10px; padding: 7px 12px; font-size: 13px; font-weight: 800; color: var(--text); box-shadow: 0 4px 16px rgba(0,0,0,0.3); }
-.pov-btn:hover { border-color: var(--gold); }
-.pov-btn.on { border-color: var(--gold); color: var(--gold); }
+.pov-bar { position: absolute; left: 14px; top: 14px; z-index: 4; display: flex; align-items: center; gap: 8px; }
+.pov-btn, .follow-btn { display: flex; align-items: center; gap: 6px; background: rgba(12, 15, 22, 0.88); border: 1px solid var(--line); border-radius: 10px; padding: 7px 12px; font-size: 13px; font-weight: 800; color: var(--text); box-shadow: 0 4px 16px rgba(0,0,0,0.3); }
+.follow-btn { padding: 6px 10px; font-size: 12px; color: var(--muted); }
+.pov-btn:hover, .follow-btn:hover { border-color: var(--gold); }
+.pov-btn.on, .follow-btn.on { border-color: var(--gold); color: var(--gold); }
 .pov-ico { font-size: 15px; line-height: 1; }
+/* the last showdown closes when tapped */
+.showdown { pointer-events: auto; cursor: pointer; }
+/* the board shows under the 3D view already (the board strip): no second copy in the panel */
+.ph-board { display: none; }
 @media (max-width: 700px) {
   /* bottom left: the Play card covers the top, and the hole cards sit below the 3D view on phones */
-  .pov-btn { left: 8px; top: auto; bottom: 8px; padding: 6px 10px; font-size: 12px; }
+  .pov-bar { left: 8px; top: auto; bottom: 8px; gap: 6px; }
+  .pov-btn { padding: 6px 10px; font-size: 12px; }
+  .follow-btn { padding: 5px 9px; font-size: 11.5px; }
 }
 .rail-label { position: absolute; left: 0; top: 0; font-size: 10.5px; font-weight: 700; color: #d8d4c8; background: rgba(12, 15, 22, 0.7); border-radius: 6px; padding: 1px 6px; white-space: nowrap; pointer-events: none; }
 /* the Play card sits top right: the last move and showdown go below it */

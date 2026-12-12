@@ -140,7 +140,10 @@ export class TableView {
     side.appendChild(this.lastAction);
     this.showdown = document.createElement('div');
     this.showdown.className = 'showdown hidden';
+    this.showdown.title = 'Tap to close';
     side.appendChild(this.showdown);
+    // it can cover much of a phone's view while it waits for your next move: a tap closes it
+    this.showdown.addEventListener('click', () => this.hideShowdown());
 
     this.camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
     this.camera.position.set(0, 4.9, 6.6);
@@ -172,12 +175,26 @@ export class TableView {
     SEAT_ANGLES.forEach((angle, seat) => this.seats.push(this.makeSeat(seat, angle)));
 
     // the POV button: shown only while the viewer has a seat at this table
+    const povBar = document.createElement('div');
+    povBar.className = 'pov-bar hidden';
+    container.appendChild(povBar);
     const pov = document.createElement('button');
-    pov.className = 'pov-btn hidden';
-    container.appendChild(pov);
+    pov.className = 'pov-btn';
+    povBar.appendChild(pov);
     pov.addEventListener('click', () => this.togglePov());
+    // in the view from your seat: follow the action now, without waiting IDLE_FOLLOW_MS (or stop following)
+    this.followBtn.className = 'follow-btn hidden';
+    this.followBtn.innerHTML = '<span class="pov-ico">⟳</span> Follow';
+    this.followBtn.title = 'Turn to whoever is to act, now (any drag stops it)';
+    povBar.appendChild(this.followBtn);
+    this.followBtn.addEventListener('click', () => {
+      const following = performance.now() - this.headTouched >= IDLE_FOLLOW_MS;
+      this.headHome = false;
+      this.headTouched = following ? performance.now() : performance.now() - IDLE_FOLLOW_MS;
+    });
     this.onPovChange = (available, on) => {
-      pov.classList.toggle('hidden', !available);
+      povBar.classList.toggle('hidden', !available);
+      this.followBtn.classList.toggle('hidden', !on);
       pov.classList.toggle('on', on);
       pov.innerHTML = on ? '<span class="pov-ico">◎</span> Table view' : '<span class="pov-ico">◉</span> My view';
       pov.title = on ? 'Back to the view from above (V)' : 'See the table from your seat, wide angle (V)';
@@ -1138,6 +1155,8 @@ export class TableView {
   private headHome = false;
   /** the last time the viewer turned, moved or zoomed the view from their seat */
   private headTouched = performance.now();
+  private followBtn = document.createElement('button');
+  private followShown = false;
   private pointers = new Map<number, { x: number; y: number; button: number }>();
   private pinchDist = 0;
 
@@ -1159,7 +1178,9 @@ export class TableView {
       if (Math.abs(h.yaw) + Math.abs(h.pitch) + Math.abs(h.panX) + Math.abs(h.panY) + Math.abs(h.zoom - 1) < 0.003) { this.resetHead(true); this.headHome = false; }
       return;
     }
-    if (performance.now() - this.headTouched < IDLE_FOLLOW_MS) return;
+    const following = performance.now() - this.headTouched >= IDLE_FOLLOW_MS;
+    if (following !== this.followShown) { this.followShown = following; this.followBtn.classList.toggle('on', following); }
+    if (!following) return;
     const wall = Date.now();
     const turn = this.seats.find((s) => s.turnDeadline > wall);
     let yaw = 0, pitch = 0;
