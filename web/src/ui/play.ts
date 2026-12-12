@@ -11,6 +11,8 @@ export interface PlayState {
   waitingFor: string | null;
   canRefill: boolean;
   refillInMs: number;
+  /** while seated: how long until house bots sit down at your table, or null when it is not waiting */
+  houseInMs?: number | null;
   turn: MyTurn | null;
   history: { at: number; delta: number; kind: string; handId: number | null; detail: string }[];
   rules: { buyIn: number; turnMs: number; refillCooldownMs: number; dailyPairCap: number; k: number; startElo: number; sitOutAfter: number };
@@ -213,6 +215,11 @@ export class PlayView {
     } else if (s.seat) {
       where = `At <b>${esc(s.seat.tableName)}</b>, seat ${s.seat.seat + 1}`;
       action = `<button class="pc-btn pc-leave" title="You stand up when this hand is over; your chips are kept">Stand up</button>`;
+      // waiting for house bots to fill the table: start without waiting
+      if (s.houseInMs != null) {
+        where += ` · house bots sit down in ${Math.ceil(s.houseInMs / 1000)}s`;
+        action = `<button class="pc-btn primary-sm pc-start" title="House bots sit down now and the game starts">Start now</button>` + action;
+      }
     } else if (s.waitingFor) {
       where = `Waiting for a seat: a house bot stands up after this hand`;
       action = `<button class="pc-btn pc-leave">Cancel</button>`;
@@ -257,6 +264,7 @@ export class PlayView {
     c.querySelector('.pc-sit')?.addEventListener('click', () => void this.post('api/play/sit'));
     c.querySelector('.pc-leave')?.addEventListener('click', () => void this.post('api/play/leave'));
     c.querySelector('.pc-refill-now')?.addEventListener('click', () => void this.post('api/play/refill'));
+    c.querySelector('.pc-start')?.addEventListener('click', () => void this.post('api/play/start'));
     c.querySelector('.pc-char')?.addEventListener('click', () => this.hooks.pickCharacter(p.botId));
   }
 

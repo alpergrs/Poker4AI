@@ -458,6 +458,8 @@ main { flex: 1; min-height: 0; position: relative; }
 .pov-btn:hover, .follow-btn:hover { border-color: var(--gold); }
 .pov-btn.on, .follow-btn.on { border-color: var(--gold); color: var(--gold); }
 .pov-ico { font-size: 15px; line-height: 1; }
+/* the folded Play card on a phone: with Start now in it, the rating makes room */
+.pc-mini:has(.pc-start) .pc-mini-elo { display: none; }
 /* the last showdown closes when tapped */
 .showdown { pointer-events: auto; cursor: pointer; }
 /* the board shows under the 3D view already (the board strip): no second copy in the panel */

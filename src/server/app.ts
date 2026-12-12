@@ -348,7 +348,12 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
     }
 
     // ---- people tables
-    if (p === '/api/play' && m === 'GET') return people.state(needUser(req));
+    // the Play card also learns how long until house bots sit down (it offers to start now)
+    const playState = (u: UserRow) => {
+      const st = people.state(u);
+      return { ...st, houseInMs: st.seat ? house.waitLeft(st.seat.tableId) : null };
+    };
+    if (p === '/api/play' && m === 'GET') return playState(needUser(req));
     if (p === '/api/play/ratings') return { ratings: people.ratings() };
     if (seg[1] === 'play' && seg.length === 3 && m === 'POST') {
       const u = needUser(req);
@@ -357,13 +362,17 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
         if (seg[2] === 'sit') people.sit(u);
         else if (seg[2] === 'leave') people.leave(u);
         else if (seg[2] === 'refill') people.refill(u);
+        else if (seg[2] === 'start') {
+          const t = people.state(u).seat?.tableId;
+          if (t) house.startNow(t);
+        }
         else if (seg[2] === 'move') return { ok: true, move: people.move(u, String(body.action ?? ''), Number(body.amount ?? 0)) };
         else throw new HttpError(404, 'no such endpoint', 'not_found');
       } catch (e) {
         if (e instanceof PlayError) throw new HttpError(e.status, e.message, e.code);
         throw e;
       }
-      return people.state(u);
+      return playState(u);
     }
 
     if (p === '/api/limits') return { model: cfg.model, table: { ...cfg.table }, botsPerOwnerPerTable: cfg.maxBotsPerOwnerPerTable };

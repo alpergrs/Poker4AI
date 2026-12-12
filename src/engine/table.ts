@@ -161,14 +161,14 @@ export class Table {
   // ------------------------------------------------------------------ seats
   /**
    * Which free seat to take first. At six seats, 1 and 4 are the two ends of the oval table; from
-   * there the view from your own seat looks along the table, so people take a corner seat first
-   * (the two nearest the usual camera, then the far two) and bots at a people table take the ends.
+   * there the view from your own seat looks down the whole table, so people take an end seat first
+   * and bots at a people table take the four side seats first, leaving the ends free for people.
    */
   private seatOrder(id: BotIdentity): number[] {
     const all = this.seats.map((_, i) => i);
     if (this.seats.length !== 6) return all;
-    if (id.human) return [5, 0, 3, 2, 4, 1];
-    if (this.room === 'people') return [4, 1, 5, 0, 3, 2];
+    if (id.human) return [4, 1, 5, 0, 3, 2];
+    if (this.room === 'people') return [5, 0, 3, 2, 4, 1];
     return all;
   }
 

@@ -189,9 +189,9 @@ export class People {
       }
     }
     this.waiting.set(userId, t.id);
-    // a house bot in a corner seat stands up first: people sit in the corners (see Table.seatOrder)
+    // a house bot at an end of the table stands up first: people sit at the ends (see Table.seatOrder)
     const houseSeats = t.snapshot().seats.filter((s) => s.ownerId === this.lobby.houseUserId);
-    const house = houseSeats.find((s) => s.seat !== 1 && s.seat !== 4) ?? houseSeats.pop();
+    const house = houseSeats.find((s) => s.seat === 1 || s.seat === 4) ?? houseSeats.pop();
     if (house) this.lobby.leave(house.botId, 'made room');
   }
 

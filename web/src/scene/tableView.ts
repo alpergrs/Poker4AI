@@ -114,6 +114,8 @@ export class TableView {
   private rail = new Map<string, RailFigure>();
   /** people who just stood up: where their chair was, so they walk from it */
   private leftChair = new Map<string, { seat: number; at: number }>();
+  /** seated characters kept hidden while the same person walks over from the rail to sit down */
+  private walkingIn = new WeakSet<THREE.Object3D>();
   handId = 0;
 
   constructor(private container: HTMLElement) {
@@ -399,16 +401,23 @@ export class TableView {
     for (const [id, f] of this.rail) {
       if (now.has(id)) {
         const p = now.get(id)!;
-        if (p.characterId !== f.person.characterId || p.variant !== f.person.variant) this.removeRail(id); // drawn again below
+        // a new look, or stood up again while walking over to sit down: drawn again below
+        if (p.characterId !== f.person.characterId || p.variant !== f.person.variant || f.arrive) this.removeRail(id);
         continue;
       }
+      // already on the way to a chair (a later rail update): keep walking
+      if (f.arrive) continue;
       // sat down at this table: walk to the chair, then the seated character takes over
       const sv = this.seats.find((s) => s.info?.human && s.info.ownerId === id);
       if (sv?.character) {
         const seated = sv.character;
+        // the seated one stays hidden until the walker gets there (see updatePov, which sets visibility)
+        this.walkingIn.add(seated.object);
         seated.object.visible = false;
-        f.path = this.walkPath(f.character.object.position, RAIL_SPOTS[f.spot].angle, sv.charPos, sv.angle);
-        f.arrive = () => { seated.object.visible = true; this.removeRail(id); };
+        // from where it is now (it may still be on its way out to the rail), not from its rail spot
+        const at = f.character.object.position;
+        f.path = this.walkPath(at, Math.atan2(at.z / WALK_RZ, at.x / WALK_RX), sv.charPos, sv.angle);
+        f.arrive = () => { this.walkingIn.delete(seated.object); seated.object.visible = true; this.removeRail(id); };
         f.spot = -1;
       } else this.removeRail(id);
     }
@@ -444,6 +453,8 @@ export class TableView {
   private removeRail(id: string) {
     const f = this.rail.get(id);
     if (!f) return;
+    // walking to a chair and taken away before getting there: show the seated one at once
+    if (f.arrive) { const a = f.arrive; f.arrive = undefined; a(); return; }
     this.scene.remove(f.character.object);
     f.label.remove();
     this.rail.delete(id);
@@ -1025,7 +1036,7 @@ export class TableView {
       this.povMix = Math.abs(goal - this.povMix) <= step ? goal : this.povMix + Math.sign(goal - this.povMix) * step;
     }
     // hide your own character while looking out of its eyes
-    for (const sv of this.seats) if (sv.character) sv.character.object.visible = !(this.povMix > 0.35 && sv === this.povSeat);
+    for (const sv of this.seats) if (sv.character) sv.character.object.visible = !(this.povMix > 0.35 && sv === this.povSeat) && !this.walkingIn.has(sv.character.object);
     // and your cards on the felt: you hold them up instead (see updateHeld)
     const hideOwn = this.povMix > 0.35 ? this.povSeat : undefined;
     if (hideOwn) for (const m of hideOwn.cards) m.visible = false;

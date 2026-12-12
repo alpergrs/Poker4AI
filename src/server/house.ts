@@ -75,6 +75,20 @@ export class House {
     return b;
   }
 
+  /** how long until house bots sit down at this table, or null when it is not waiting for them */
+  waitLeft(tableId: string): number | null {
+    const since = this.waiting.get(tableId);
+    return since === undefined ? null : Math.max(0, since + this.cfg.house.delayMs - Date.now());
+  }
+
+  /** a person at the table asked not to wait: the house bots sit down now */
+  startNow(tableId: string) {
+    if (!this.waiting.has(tableId)) return false;
+    this.waiting.set(tableId, Date.now() - this.cfg.house.delayMs);
+    this.check();
+    return true;
+  }
+
   /** run every few seconds: add house bots to tables that waited long enough, remove the ones no longer needed */
   private checking = false;
   check() {
@@ -110,9 +124,9 @@ export class House {
       }
 
       // too many house bots (real bots arrived, or everyone else left): the newest ones stand up
-      // (at a people table the ones in corner seats go first, so the corners are free for people)
+      // (at a people table the ones at the ends go first, so the ends are free for people)
       const end = (s: { seat: number }) => (s.seat === 1 || s.seat === 4 ? 1 : 0);
-      const keep = t.room === 'people' ? [...house].sort((a, b) => end(b) - end(a)) : house;
+      const keep = t.room === 'people' ? [...house].sort((a, b) => end(a) - end(b)) : house;
       for (const s of keep.slice(want).reverse()) this.lobby.leave(s.botId);
 
       // While the first house bots are due, real bots do not start without them: two bots that sit
