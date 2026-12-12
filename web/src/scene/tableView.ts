@@ -14,6 +14,8 @@ const RZ = 1.35;
 const TABLE_Y = 0.78;
 /** how long the last showdown stays up at most (it goes sooner when you make your next move) */
 const SHOWDOWN_MS = 25_000;
+/** in the view from your seat: after this long without a touch, the view turns to whoever is to act */
+const IDLE_FOLLOW_MS = 30_000;
 const CARD_Y = TABLE_Y + 0.004;
 const SEAT_ANGLES = [120, 180, 240, 300, 0, 60].map((d) => (d * Math.PI) / 180);
 /** the rail: where people who watch a people table stand, at the back of the room (centre first) */
@@ -149,7 +151,10 @@ export class TableView {
     // view (see clampPan); a double-click puts it back in the middle
     this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN };
     this.controls.screenSpacePanning = true;
-    this.renderer.domElement.addEventListener('dblclick', () => { this.panHome = true; });
+    this.renderer.domElement.addEventListener('dblclick', () => { if (this.povActive()) this.resetHead(); else this.panHome = true; });
+    this.povPointer(this.renderer.domElement);
+    // the camera carries your own cards in the view from your seat, so it is part of the scene
+    this.scene.add(this.camera);
     this.controls.addEventListener('start', () => { this.panHome = false; });
     this.controls.minDistance = 3;
     this.controls.maxDistance = 13;
@@ -666,8 +671,14 @@ export class TableView {
   // ------------------------------------------------------------ events
   handle(ev: WatchEvent) {
     switch (ev.type) {
+      case 'my_cards':
+        this.myCards.set(ev.seat, { handId: ev.handId, cards: ev.cards });
+        break;
       case 'table_state': {
         // a fresh picture of the table (first connect, reconnect, or switching tables)
+        // your own cards come right after this, in a my_cards event
+        this.myCards.clear();
+        this.myFolded = new Set(ev.hand?.players.filter((p) => p.folded).map((p) => p.seat) ?? []);
         const present = new Set(ev.seats.map((s) => s.seat));
         for (const sv of this.seats) if (sv.info && !present.has(sv.seat)) this.clearSeat(sv.seat);
         for (const id of [...this.rail.keys()]) this.removeRail(id);
@@ -745,6 +756,9 @@ export class TableView {
   private onHandStart(ev: Extract<WatchEvent, { type: 'hand_start' }>) {
     this.clearTable();
     this.handId = ev.handId;
+    // (your cards for this hand may have come just before it)
+    for (const [seat, c] of this.myCards) if (c.handId !== ev.handId) this.myCards.delete(seat);
+    this.myFolded.clear();
     const btn = this.seats[ev.button];
     this.button.visible = true;
     const from = this.button.position.clone();
@@ -834,6 +848,7 @@ export class TableView {
     // count), or SHOWDOWN_MS; see frame()
     if (this.showdownHand && ev.handId !== this.showdownHand && !ev.action.startsWith('post') && ev.seat === this.mySeat()?.seat) this.hideShowdown();
     const sv = this.seats[ev.seat];
+    if (ev.action === 'fold') this.myFolded.add(ev.seat);
     sv.turnDeadline = 0;
     sv.label.classList.remove('turn');
     if (sv.info) sv.info.stack = ev.stack;
@@ -947,6 +962,7 @@ export class TableView {
   private povWanted = localStorage.getItem('p4ai.pov') === '1';
   private viewerId = '';
   private povSeat?: SeatView;
+  private ownCardsHidden?: SeatView;
   private readonly orbitPos = new THREE.Vector3();
   private readonly orbitTarget = new THREE.Vector3();
   private readonly povEye = new THREE.Vector3();
@@ -984,6 +1000,7 @@ export class TableView {
       this.orbitPos.copy(this.camera.position);
       this.orbitTarget.copy(this.controls.target);
       this.controls.enabled = false;
+      this.resetHead(true);
     }
     const goal = on ? 1 : 0;
     if (this.povMix !== goal) {
@@ -992,6 +1009,11 @@ export class TableView {
     }
     // hide your own character while looking out of its eyes
     for (const sv of this.seats) if (sv.character) sv.character.object.visible = !(this.povMix > 0.35 && sv === this.povSeat);
+    // and your cards on the felt: you hold them up instead (see updateHeld)
+    const hideOwn = this.povMix > 0.35 ? this.povSeat : undefined;
+    if (hideOwn) for (const m of hideOwn.cards) m.visible = false;
+    if (this.ownCardsHidden && this.ownCardsHidden !== hideOwn) for (const m of this.ownCardsHidden.cards) m.visible = true;
+    this.ownCardsHidden = hideOwn;
     if (this.povMix === 0) {
       if (!this.controls.enabled) {
         this.camera.position.copy(this.orbitPos);
@@ -1003,16 +1025,211 @@ export class TableView {
       return false;
     }
     const sv = this.povSeat!;
-    // eyes a little in front of the chair's back, looking just past the middle of the table
+    this.steerHead(dt);
+    // eyes a little in front of the chair's back, looking just past the middle of the table;
+    // then turned, moved and zoomed by the viewer (see povPointer)
     this.povEye.copy(sv.charPos).multiplyScalar(0.9).setY(1.5);
     this.povLook.copy(sv.charPos).multiplyScalar(-0.15).setY(TABLE_Y);
+    const d0 = this.look.subVectors(this.povLook, this.povEye).normalize();
+    const az = Math.atan2(d0.x, d0.z) + this.head.yaw;
+    const el = THREE.MathUtils.clamp(Math.asin(d0.y) + this.head.pitch, -1.3, 0.9);
+    const dir = this.headDir.set(Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az));
+    // leaning: along the view's own right and up
+    const right = this.headRight.set(Math.cos(az), 0, -Math.sin(az));
+    const up = this.headUp.crossVectors(right, dir).normalize();
+    this.povEye.addScaledVector(right, this.head.panX).addScaledVector(up, this.head.panY);
+    this.povLook.copy(this.povEye).addScaledVector(dir, 3);
     const e = easeInOutCubic(this.povMix);
     this.camera.position.lerpVectors(this.orbitPos, this.povEye, e);
     this.look.lerpVectors(this.orbitTarget, this.povLook, e);
     this.camera.lookAt(this.look);
-    this.camera.fov = THREE.MathUtils.lerp(this.orbitFov, this.povFov, e);
+    this.camera.fov = THREE.MathUtils.lerp(this.orbitFov, THREE.MathUtils.clamp(this.povFov * this.head.zoom, 22, 105), e);
     this.camera.updateProjectionMatrix();
     return true;
+  }
+
+  // ------------------------------------------------------------ your own cards, held in the view from your seat
+  /** hole cards the viewer may see, by seat (their own seats only) */
+  private myCards = new Map<number, { handId: number; cards: string[] }>();
+  private myFolded = new Set<number>();
+  private held: THREE.Mesh[] = [];
+  private heldKey = '';
+  /** where the held cards go across the view, in px: left of the board box when it sits over the view */
+  private heldX = -1;
+  /** hides the viewer's hole-card box under the table while the real cards are held */
+  private heldStyle = document.createElement('style');
+  private heldStyleSeat = -2;
+
+  private updateHeld() {
+    const sv = this.povSeat;
+    const mine = sv && this.povMix > 0.6 && this.povWanted ? this.myCards.get(sv.seat) : undefined;
+    const show = !!mine && !this.myFolded.has(sv!.seat);
+    const hideBox = this.povMix > 0.5 && this.povWanted && sv ? sv.seat : -1;
+    if (hideBox !== this.heldStyleSeat) {
+      this.heldStyleSeat = hideBox;
+      this.heldStyle.textContent = hideBox >= 0 ? `.owner-hud .oh-bot[data-seat="${hideBox}"] { display: none; }` : '';
+      if (!this.heldStyle.isConnected) document.head.appendChild(this.heldStyle);
+    }
+    const key = show ? mine!.cards.join(',') : '';
+    if (key !== this.heldKey) {
+      this.heldKey = key;
+      for (const m of this.held) {
+        this.camera.remove(m);
+        for (const mat of m.material as THREE.Material[]) mat.dispose();
+      }
+      this.held = [];
+      if (show) {
+        this.held = mine!.cards.map((card) => {
+          // own copies of the materials, drawn over everything: the cards are in your hands, not in the table
+          const mats = [cardEdgeMaterial, cardEdgeMaterial, cardFaceMaterial(card), cardBackMaterial(), cardEdgeMaterial, cardEdgeMaterial].map((mat) => {
+            const c = mat.clone();
+            c.depthTest = false;
+            c.depthWrite = false;
+            return c;
+          });
+          const m = new THREE.Mesh(cardGeo, mats);
+          m.renderOrder = 999;
+          m.rotation.order = 'ZXY';
+          this.camera.add(m);
+          return m;
+        });
+      }
+    }
+    if (!this.held.length) return;
+    const w = this.container.clientWidth;
+    const d = 0.6;
+    const visH = 2 * d * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    const visW = visH * this.camera.aspect;
+    const narrow = w < 700;
+    const cardH = visH * (narrow ? 0.27 : 0.3);
+    const scale = cardH / CARD_D;
+    const cardW = CARD_W * scale;
+    if (this.heldX < 0 || this.frameNo % 15 === 0) {
+      // left of the board box when it sits over the 3D view (computers); in the middle on phones
+      const board = this.container.closest('.view-table')?.querySelector<HTMLElement>('.owner-hud .board-strip');
+      const cr = this.container.getBoundingClientRect();
+      const br = board?.getBoundingClientRect();
+      const pxW = (cardW / visW) * w;
+      this.heldX = br && br.width && br.top < cr.bottom - 10 && br.bottom > cr.top
+        ? Math.max(pxW * 0.9, br.left - cr.left - pxW * 0.85)
+        : w / 2;
+    }
+    const x = (this.heldX / w * 2 - 1) * (visW / 2);
+    // phones: off to the right and lower, so the middle of the table stays clear
+    const y = -visH / 2 + cardH * (narrow ? 0.34 : 0.42);
+    if (narrow) this.heldX = w - (cardW / visW) * w * 0.95;
+    const rise = Math.min(1, (this.povMix - 0.6) / 0.4);
+    this.held.forEach((m, i) => {
+      const side = i === 0 ? -1 : 1;
+      m.scale.setScalar(scale);
+      m.position.set(x + side * cardW * 0.32, y - (1 - rise) * cardH, -d + i * 0.002);
+      // face to the eye, tipped back a little, fanned out
+      m.rotation.set(Math.PI / 2 - 0.12, 0, Math.PI - side * 0.13);
+    });
+  }
+
+  // the viewer's own turning, leaning and zooming while looking from their seat
+  private readonly head = { yaw: 0, pitch: 0, panX: 0, panY: 0, zoom: 1 };
+  private readonly headDir = new THREE.Vector3();
+  private readonly headRight = new THREE.Vector3();
+  private readonly headUp = new THREE.Vector3();
+  private headHome = false;
+  /** the last time the viewer turned, moved or zoomed the view from their seat */
+  private headTouched = performance.now();
+  private pointers = new Map<number, { x: number; y: number; button: number }>();
+  private pinchDist = 0;
+
+  private povActive() { return this.povWanted && this.povMix > 0.5 && !!this.povSeat && this.povSeat === this.mySeat(); }
+
+  private resetHead(now = false) {
+    if (now) Object.assign(this.head, { yaw: 0, pitch: 0, panX: 0, panY: 0, zoom: 1 });
+    else this.headHome = true;
+    this.headTouched = performance.now();
+  }
+
+  /** after IDLE_FOLLOW_MS without a touch, look at whoever is to act (or the middle when it is you) */
+  private steerHead(dt: number) {
+    const h = this.head;
+    const k = Math.min(1, dt * (this.headHome ? 5 : 1.3));
+    const ease = (v: number, to: number) => v + (to - v) * k;
+    if (this.headHome) {
+      h.yaw = ease(h.yaw, 0); h.pitch = ease(h.pitch, 0); h.panX = ease(h.panX, 0); h.panY = ease(h.panY, 0); h.zoom = ease(h.zoom, 1);
+      if (Math.abs(h.yaw) + Math.abs(h.pitch) + Math.abs(h.panX) + Math.abs(h.panY) + Math.abs(h.zoom - 1) < 0.003) { this.resetHead(true); this.headHome = false; }
+      return;
+    }
+    if (performance.now() - this.headTouched < IDLE_FOLLOW_MS) return;
+    const wall = Date.now();
+    const turn = this.seats.find((s) => s.turnDeadline > wall);
+    let yaw = 0, pitch = 0;
+    if (turn && turn !== this.povSeat && this.povSeat) {
+      const sv = this.povSeat;
+      const eye = this.tmp.copy(sv.charPos).multiplyScalar(0.9).setY(1.5);
+      const d0 = this.headDir.copy(sv.charPos).multiplyScalar(-0.15).setY(TABLE_Y).sub(eye).normalize();
+      const target = new THREE.Vector3();
+      if (turn.character) turn.character.headWorld(target); else target.copy(turn.charPos).setY(1.3);
+      target.y -= 0.15; // a little under the head, so the plate above it shows too
+      const d = target.sub(eye).normalize();
+      yaw = Math.atan2(d.x, d.z) - Math.atan2(d0.x, d0.z);
+      yaw = Math.atan2(Math.sin(yaw), Math.cos(yaw));
+      pitch = Math.asin(d.y) - Math.asin(d0.y);
+    }
+    const dy = Math.atan2(Math.sin(yaw - h.yaw), Math.cos(yaw - h.yaw));
+    h.yaw += dy * k;
+    h.pitch = ease(h.pitch, pitch);
+    h.panX = ease(h.panX, 0);
+    h.panY = ease(h.panY, 0);
+  }
+
+  /** turning (left button, one finger), leaning (middle/right button, two fingers) and zoom (wheel, pinch) */
+  private povPointer(canvas: HTMLCanvasElement) {
+    const touched = () => { this.headTouched = performance.now(); this.headHome = false; };
+    const lean = (dx: number, dy: number) => {
+      // a quarter of the view, measured at the middle of the table
+      const visH = 2 * 3 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+      const visW = visH * this.camera.aspect;
+      const perPx = visH / Math.max(1, canvas.clientHeight);
+      this.head.panX = THREE.MathUtils.clamp(this.head.panX - dx * perPx, -visW * 0.25, visW * 0.25);
+      this.head.panY = THREE.MathUtils.clamp(this.head.panY + dy * perPx, -visH * 0.25, visH * 0.25);
+    };
+    const turn = (dx: number, dy: number) => {
+      const perPx = THREE.MathUtils.degToRad(this.camera.fov) / Math.max(1, canvas.clientHeight);
+      this.head.yaw = THREE.MathUtils.clamp(this.head.yaw + dx * perPx, -2.0, 2.0);
+      this.head.pitch = THREE.MathUtils.clamp(this.head.pitch + dy * perPx, -0.7, 0.8);
+    };
+    const zoom = (f: number) => { this.head.zoom = THREE.MathUtils.clamp(this.head.zoom * f, 0.35, 1.15); };
+    canvas.addEventListener('pointerdown', (e) => {
+      if (!this.povActive()) return;
+      try { canvas.setPointerCapture(e.pointerId); } catch { /* not a live pointer */ }
+      this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, button: e.button });
+      this.pinchDist = 0;
+      touched();
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      const p = this.pointers.get(e.pointerId);
+      if (!p || !this.povActive()) return;
+      const dx = e.clientX - p.x;
+      const dy = e.clientY - p.y;
+      p.x = e.clientX; p.y = e.clientY;
+      touched();
+      if (this.pointers.size >= 2) {
+        const [a, b] = [...this.pointers.values()];
+        const dist = Math.hypot(a.x - b.x, a.y - b.y);
+        if (this.pinchDist) zoom(this.pinchDist / Math.max(1, dist));
+        this.pinchDist = dist;
+        lean(dx / 2, dy / 2);
+      } else if (p.button === 1 || p.button === 2) lean(dx, dy);
+      else turn(dx, dy);
+    });
+    const up = (e: PointerEvent) => { this.pointers.delete(e.pointerId); this.pinchDist = 0; };
+    canvas.addEventListener('pointerup', up);
+    canvas.addEventListener('pointercancel', up);
+    canvas.addEventListener('wheel', (e) => {
+      if (!this.povActive()) return;
+      e.preventDefault();
+      zoom(Math.exp(e.deltaY * 0.0012));
+      touched();
+    }, { passive: false });
+    canvas.addEventListener('contextmenu', (e) => { if (this.povActive()) e.preventDefault(); });
   }
 
   /** the point the camera turns around when the picture is not moved */
@@ -1055,8 +1272,9 @@ export class TableView {
   private liftTo = 0;
   private liftGoal() {
     // phones: down, so the far seats clear the Play card (the hole cards sit below the 3D view there)
-    // (not from your own seat: there the table is already in the middle of the picture)
-    if (this.container.clientWidth < 700) return this.povWanted && this.mySeat() ? 0 : -0.1;
+    // not from your own seat: there the table is already in the middle of the picture
+    if (this.povWanted && this.mySeat()) return 0;
+    if (this.container.clientWidth < 700) return -0.1;
     // up while the viewer's own hole cards are shown over the bottom of the view, so they do not
     // cover the near seats; otherwise down, so the empty floor in front of the table goes away
     return this.container.closest('.view-table')?.querySelector('.owner-hud .oh-bot') ? 0.08 : -0.06;
@@ -1131,6 +1349,7 @@ export class TableView {
       this.controls.update();
       this.clampPan(dt);
     }
+    this.updateHeld();
     if (this.frameNo % 10 === 0) this.liftTo = this.liftGoal();
     if (this.liftNow !== this.liftTo) {
       const d = this.liftTo - this.liftNow;
