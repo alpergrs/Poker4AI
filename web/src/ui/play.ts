@@ -87,6 +87,7 @@ export class PlayView {
       requestAnimationFrame(tick);
     };
     tick();
+    window.addEventListener('resize', () => this.layoutMarks());
     window.addEventListener('keydown', (e) => {
       if (!this.active || this.busy || (e.target as HTMLElement)?.closest('input, textarea, select')) return;
       const k = e.key.toLowerCase();
@@ -336,15 +337,17 @@ export class PlayView {
       if (mid < 0) return hi > lo ? ((v - lo) / (hi - lo)) * STEPS : 0;
       return v <= mid ? (mid > lo ? ((v - lo) / (mid - lo)) * STEPS / 2 : 0) : STEPS / 2 + (hi > mid ? ((v - mid) / (hi - mid)) * STEPS / 2 : 0);
     };
-    // Min, ½ pot, Pot and All-in as marks on the slider's line; a mark too close to one already
-    // placed is left out (Min and All-in always show)
+    // the sizes as buttons under the slider, each under a tick at its point on the line; a size
+    // that comes to the same amount as another is left out (see layoutMarks for the placing)
     const marks: { label: string; to: number; f: number }[] = [];
-    for (const [label, to] of [['Min', lo], ['All-in', hi], ['½ pot', pot(0.5)], ['Pot', pot(1)]] as const) {
-      const f = toPos(to) / STEPS;
-      if (marks.some((k) => Math.abs(k.f - f) < 0.16)) continue;
-      marks.push({ label, to, f });
+    for (const [label, to] of [['Min', lo], ['All-in', hi], ['½ pot', pot(0.5)], ['¾ pot', pot(0.75)], ['Pot', pot(1)], ['2× pot', pot(2)]] as const) {
+      if (marks.some((k) => k.to === to)) continue;
+      marks.push({ label, to, f: toPos(to) / STEPS });
     }
-    const markHtml = marks.map((k) => `<button class="ab-mark${k.f < 0.05 ? ' start' : k.f > 0.95 ? ' end' : ''}" data-to="${k.to}" style="left:calc(9px + (100% - 18px) * ${k.f.toFixed(4)})">${k.label}</button>`).join('');
+    marks.sort((a, b) => a.to - b.to);
+    const at = (f: number) => `calc(9px + (100% - 18px) * ${f.toFixed(4)})`;
+    const tickHtml = marks.map((k) => `<i style="left:${at(k.f)}"></i>`).join('');
+    const markHtml = marks.map((k) => `<button class="ab-mark" data-to="${k.to}" data-f="${k.f.toFixed(4)}">${k.label}</button>`).join('');
     this.bar.innerHTML = `
       ${mineRow}
       <div class="ab-top"><span class="ab-title">Your move</span><span class="ab-info">pot ${fmt(t.pot)}${t.toCall ? ` · ${fmt(t.toCall)} to call` : ''}</span><span class="ab-secs"></span></div>
@@ -359,9 +362,11 @@ export class PlayView {
       ${t.canRaise ? `
       <div class="ab-slider">
         <input type="range" min="0" max="${STEPS}" step="1" value="0">
+        <div class="ab-ticks">${tickHtml}</div>
         <div class="ab-marks">${markHtml}</div>
       </div>` : ''}
       <div class="ab-err"></div>`;
+    this.layoutMarks();
     const amt = this.bar.querySelector<HTMLElement>('.ab-amt');
     const range = this.bar.querySelector<HTMLInputElement>('input[type=range]');
     const setTo = (v: number, fromSlider = false) => {
@@ -374,6 +379,24 @@ export class PlayView {
     this.bar.querySelectorAll<HTMLButtonElement>('[data-to]').forEach((b) => b.addEventListener('click', () => setTo(Number(b.dataset.to))));
     this.bar.querySelectorAll<HTMLButtonElement>('[data-a]').forEach((b) =>
       b.addEventListener('click', () => this.act(b.dataset.a!, b.dataset.a === 'raise' ? this.raiseTo : 0)));
+  }
+
+  /**
+   * Each size button goes under its tick; buttons that would overlap are pushed apart (the tick
+   * still shows the exact point). When they do not fit even so, they get smaller.
+   */
+  private layoutMarks(tight = false): void {
+    const box = this.bar.querySelector<HTMLElement>('.ab-marks');
+    if (!box) return;
+    box.classList.toggle('tight', tight);
+    const btns = [...box.querySelectorAll<HTMLElement>('.ab-mark')];
+    const W = box.clientWidth, gap = 4;
+    const w = btns.map((b) => b.offsetWidth);
+    const x = btns.map((b, i) => Math.max(0, Math.min(W - w[i]!, 9 + (W - 18) * Number(b.dataset.f) - w[i]! / 2)));
+    for (let i = 1; i < x.length; i++) x[i] = Math.max(x[i]!, x[i - 1]! + w[i - 1]! + gap);
+    for (let i = x.length - 1; i >= 0; i--) x[i] = Math.min(x[i]!, i === x.length - 1 ? W - w[i]! : x[i + 1]! - gap - w[i]!);
+    if (x[0]! < 0 && !tight) return this.layoutMarks(true);
+    btns.forEach((b, i) => (b.style.left = `${Math.max(0, x[i]!)}px`));
   }
 
   private async nextHand() {
