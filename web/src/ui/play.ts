@@ -20,6 +20,8 @@ export interface PlayState {
   rules: { buyIn: number; turnMs: number; refillCooldownMs: number; dailyPairCap: number; k: number; startElo: number; sitOutAfter: number };
 }
 
+/** positions on the raise slider */
+const STEPS = 1000;
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const mmss = (ms: number) => {
   const s = Math.ceil(ms / 1000);
@@ -316,18 +318,31 @@ export class PlayView {
         <button data-to="${pot(0.5)}">½ pot</button>
         <button data-to="${pot(1)}">Pot</button>
         <button data-to="${t.maxRaiseTo}">All-in</button>
-        <input type="range" min="${t.minRaiseTo}" max="${t.maxRaiseTo}" step="1" value="${this.raiseTo}">
+        <input type="range" min="0" max="${STEPS}" step="1" value="0">
       </div>` : ''}
       <div class="ab-err"></div>`;
     const amt = this.bar.querySelector<HTMLElement>('.ab-amt');
     const range = this.bar.querySelector<HTMLInputElement>('input[type=range]');
-    const setTo = (v: number) => {
-      this.raiseTo = Math.max(t.minRaiseTo, Math.min(t.maxRaiseTo, Math.round(v)));
-      if (amt) amt.textContent = this.raiseTo === t.maxRaiseTo ? `${fmt(this.raiseTo)} (all-in)` : fmt(this.raiseTo);
-      if (range) range.value = String(this.raiseTo);
+    // the slider: straight from the minimum to all-in, or, with more than 4 pots behind you,
+    // its first half up to 2 pots and its second half the rest of your chips
+    const lo = t.minRaiseTo, hi = t.maxRaiseTo;
+    const mid = t.stack > 4 * t.pot ? Math.max(lo, Math.min(hi, pot(2))) : -1;
+    const toAmount = (pos: number) => {
+      const f = pos / STEPS;
+      if (mid < 0) return lo + (hi - lo) * f;
+      return f <= 0.5 ? lo + (mid - lo) * f * 2 : mid + (hi - mid) * (f - 0.5) * 2;
+    };
+    const toPos = (v: number) => {
+      if (mid < 0) return hi > lo ? ((v - lo) / (hi - lo)) * STEPS : 0;
+      return v <= mid ? (mid > lo ? ((v - lo) / (mid - lo)) * STEPS / 2 : 0) : STEPS / 2 + (hi > mid ? ((v - mid) / (hi - mid)) * STEPS / 2 : 0);
+    };
+    const setTo = (v: number, fromSlider = false) => {
+      this.raiseTo = Math.max(lo, Math.min(hi, Math.round(v)));
+      if (amt) amt.textContent = this.raiseTo === hi ? `${fmt(this.raiseTo)} (all-in)` : fmt(this.raiseTo);
+      if (range && !fromSlider) range.value = String(Math.round(toPos(this.raiseTo)));
     };
     setTo(this.raiseTo);
-    range?.addEventListener('input', () => setTo(Number(range.value)));
+    range?.addEventListener('input', () => setTo(toAmount(Number(range.value)), true));
     this.bar.querySelectorAll<HTMLButtonElement>('[data-to]').forEach((b) => b.addEventListener('click', () => setTo(Number(b.dataset.to))));
     this.bar.querySelectorAll<HTMLButtonElement>('[data-a]').forEach((b) =>
       b.addEventListener('click', () => this.act(b.dataset.a!, b.dataset.a === 'raise' ? this.raiseTo : 0)));
