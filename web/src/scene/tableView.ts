@@ -354,7 +354,10 @@ export class TableView {
       <div class="sl-stack"></div>
       <div class="sl-cards"></div>
       <div class="sl-badges"></div>
-      <div class="sl-timer"><div></div></div>`;
+      <div class="sl-timer"><div></div></div>
+      <div class="sl-pill"><span class="sl-pname">Empty seat</span><span class="sl-pstack"></span><span class="sl-pact"></span></div>`;
+    // the Play screen shows the one-line pill instead of the three-line plate (see style.css)
+    label.prepend(label.querySelector('.sl-pill')!);
     const front = Math.sin(angle) > 0.5;
     this.labels.appendChild(label);
     const q = (c: string) => label.querySelector(c) as HTMLElement;
@@ -518,6 +521,9 @@ export class TableView {
     sv.label.classList.add('empty');
     sv.el.bot.textContent = 'Empty seat';
     sv.el.owner.textContent = '';
+    sv.label.classList.remove('mine');
+    sv.label.querySelector('.sl-pname')!.textContent = 'Empty seat';
+    sv.label.querySelector('.sl-pstack')!.textContent = '';
   }
 
   private refreshSeat(sv: SeatView) {
@@ -531,6 +537,11 @@ export class TableView {
     sv.el.botDot.title = i.botConnected ? 'Bot connected' : 'Bot disconnected';
     sv.el.ownerDot.title = i.ownerOnline ? 'Owner online' : 'Owner offline';
     sv.el.stack.textContent = fmt(i.stack);
+    const pill = sv.label.querySelector('.sl-pill')!;
+    pill.querySelector('.sl-pname')!.textContent = i.botName.replace(/^House /, '');
+    pill.querySelector('.sl-pstack')!.textContent = fmt(i.stack);
+    // your own plate: your chips are on the Play card already
+    sv.label.classList.toggle('mine', !!i.human && sv === this.mySeat());
     sv.label.classList.toggle('disconnected', !i.botConnected);
     if (sv.character) {
       sv.character.setBase(!i.botConnected ? 'sleep' : sv.folded ? 'fold' : sv.turnDeadline > Date.now() ? 'thinking' : 'idle');
@@ -540,12 +551,16 @@ export class TableView {
   private flash(sv: SeatView, text: string, cls: string, seconds = 1.8) {
     sv.el.action.textContent = text;
     sv.el.action.className = 'sl-action show ' + cls;
+    const act = sv.label.querySelector('.sl-pact')!;
+    act.textContent = text;
+    act.className = 'sl-pact ' + cls;
+    sv.label.classList.add('acting');
     sv.actionUntil = performance.now() + seconds * 1000;
   }
 
-  private showLast(sv: SeatView, text: string, cls: string) {
+  private showLast(sv: SeatView, text: string, cls: string, who?: string) {
     const el = this.lastAction;
-    (el.firstElementChild as HTMLElement).textContent = sv.info?.botName ?? `Seat ${sv.seat + 1}`;
+    (el.firstElementChild as HTMLElement).textContent = who ?? sv.info?.botName ?? `Seat ${sv.seat + 1}`;
     const t = el.lastElementChild as HTMLElement;
     t.textContent = text;
     t.className = 'la-text ' + cls;
@@ -798,6 +813,7 @@ export class TableView {
       this.button.position.lerpVectors(from, btn.btnPos, k);
       this.button.position.y = TABLE_Y + 0.0125 + Math.sin(k * Math.PI) * 0.1;
     });
+    this.startStacks = new Map(ev.players.map((p) => [p.seat, p.stack]));
     for (const p of ev.players) {
       const sv = this.seats[p.seat];
       sv.inHand = true;
@@ -830,6 +846,7 @@ export class TableView {
   private applySnapshot(h: HandSnapshot) {
     this.handId = h.handId;
     this.buttonSeat = h.button;
+    this.startStacks = new Map(h.players.map((p) => [p.seat, p.startStack]));
     const btn = this.seats[h.button];
     this.button.visible = true;
     this.button.position.copy(btn.btnPos);
@@ -968,6 +985,11 @@ export class TableView {
         this.showLast(sv, `WINS ${fmt(w.amount)}`, 'win');
       }
     }
+    // you lost chips in this hand: the big text is about you, not about whoever won
+    const me = this.mySeat();
+    const start = me?.info?.human ? this.startStacks.get(me.seat) : undefined;
+    const end = me && ev.stacks.find((s) => s.seat === me.seat)?.stack;
+    if (me && start !== undefined && end !== undefined && end < start) this.showLast(me, `LOST ${fmt(start - end)}`, 'bad', 'You');
     await Promise.all(moves);
     for (const s of ev.stacks) {
       const sv = this.seats[s.seat];
@@ -1238,6 +1260,8 @@ export class TableView {
   }
 
   private headVel = { yaw: 0, pitch: 0 };
+  /** chips each player had when the hand began, for your own result at its end */
+  private startStacks = new Map<number, number>();
   /** who acts next once the current move is made: the turn holder until they act, then a guess */
   private nextSeat: SeatView | null = null;
   private buttonSeat = -1;
@@ -1455,6 +1479,7 @@ export class TableView {
       }
       if (sv.actionUntil && now > sv.actionUntil) {
         sv.el.action.classList.remove('show');
+        sv.label.classList.remove('acting');
         sv.actionUntil = 0;
       }
       if (sv.bet > 0) {

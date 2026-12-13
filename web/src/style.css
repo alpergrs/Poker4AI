@@ -483,3 +483,26 @@ main { flex: 1; min-height: 0; position: relative; }
 @media (max-width: 700px) {
   .view-table.playing .side-info { top: 54px; }
 }
+
+/* the Play screen: one-line seat plates (name and chips; a move shows in place of the chips for a moment), none for you */
+.seat-label .sl-pill { display: none; }
+.view-table.playing .seat-label .sl-bot, .view-table.playing .seat-label .sl-owner, .view-table.playing .seat-label .sl-stack, .view-table.playing .seat-label .sl-action { display: none; }
+.view-table.playing .seat-label .sl-pill { display: flex; align-items: center; gap: 6px; left: 0; width: max-content; max-width: 150px; transform: translateX(-50%); background: rgba(12, 15, 22, 0.9); border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; font-size: 12.5px; font-weight: 700; white-space: nowrap; }
+.view-table.playing .seat-label .sl-timer { margin-top: 2px; left: -30px; width: 60px; }
+.view-table.playing .seat-label.turn .sl-pill { border-color: var(--gold); }
+.view-table.playing .seat-label.winner .sl-pill { border-color: var(--green); }
+.view-table.playing .seat-label.mine { display: none; }
+.sl-pname { overflow: hidden; text-overflow: ellipsis; }
+.sl-pstack { color: var(--gold); font-weight: 800; font-variant-numeric: tabular-nums; }
+.sl-pact { display: none; font-weight: 800; }
+.seat-label.acting .sl-pstack { display: none; }
+.seat-label.acting .sl-pact { display: inline; }
+.sl-pact.raise { color: var(--gold); }
+.sl-pact.allin { color: #ff8a3d; }
+.sl-pact.fold { color: var(--muted); }
+.sl-pact.win, .sl-pact.ok { color: var(--green); }
+.sl-pact.bad { color: var(--red); }
+.sl-pact.info { color: var(--blue); }
+@media (max-width: 900px) {
+  .view-table.playing .seat-label .sl-pill { font-size: 11px; padding: 3px 8px; max-width: 130px; }
+}
