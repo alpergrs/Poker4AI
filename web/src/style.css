@@ -451,7 +451,14 @@ main { flex: 1; min-height: 0; position: relative; }
   /* on phones the action bar sits at the bottom of the screen, under the hole cards, not over the table */
   .act-bar { position: fixed; left: 6px; right: 6px; bottom: calc(6px + env(safe-area-inset-bottom)); width: auto; }
   .view-table.playing:has(.act-bar:not(.hidden)) .owner-hud { bottom: 170px; }
+  /* ...and covers them, so they show again at its top */
+  .act-bar .ab-mine { display: flex; align-items: center; gap: 6px; margin: -2px 0 8px; }
+  .ab-mine .midcard { width: 34px; height: 47px; border-radius: 4px; box-shadow: inset 0 0 0 1px #d6d1c4; }
+  .ab-mine .mc-rank, .ab-mine .mc-suit { font-size: 16px; }
+  .ab-handname { margin-left: 6px; font-size: 15px; font-weight: 800; color: var(--gold); }
 }
+/* on wider screens the hole cards are in view beside the board already */
+.ab-mine { display: none; }
 .pov-bar { position: absolute; left: 14px; top: 14px; z-index: 4; display: flex; align-items: center; gap: 8px; }
 .pov-btn, .follow-btn { display: flex; align-items: center; gap: 6px; background: rgba(12, 15, 22, 0.88); border: 1px solid var(--line); border-radius: 10px; padding: 7px 12px; font-size: 13px; font-weight: 800; color: var(--text); box-shadow: 0 4px 16px rgba(0,0,0,0.3); }
 .follow-btn { padding: 6px 10px; font-size: 12px; color: var(--muted); }

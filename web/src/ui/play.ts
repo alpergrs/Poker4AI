@@ -1,7 +1,9 @@
 // The people tables, for a signed-in person: their chips and ELO, sit down / stand up / refill,
 // and the action bar when it is their move. The table itself is the same 3D view as for bots.
-import type { WatchEvent } from '../../../shared/protocol';
+import type { Card, WatchEvent } from '../../../shared/protocol';
+import { describeHand } from '../../../shared/evaluator';
 import { api, ApiError } from '../live/api';
+import { isRed, rankLabel, suitGlyph } from '../scene/textures';
 import { fmt } from '../scene/tableView';
 
 type MyTurn = Extract<WatchEvent, { type: 'my_turn' }>;
@@ -47,6 +49,9 @@ export class PlayView {
   private refillAt = 0;
   private poll?: ReturnType<typeof setInterval>;
   private raiseTo = 0;
+  /** your hole cards and the board, shown in the action bar on phones (where it covers the hole cards) */
+  private mine?: { handId: number; seat: number; cards: Card[] };
+  private board: Card[] = [];
   /** the card folded to one line (the default on phones, where it would cover the far seats) */
   private mini = (() => {
     const saved = localStorage.getItem('p4ai.playCardMini');
@@ -129,10 +134,21 @@ export class PlayView {
     switch (ev.type) {
       case 'table_state':
         this.watching = ev.tableId;
+        this.board = ev.hand ? [...ev.hand.board] : [];
         if (this.turn && ev.hand?.turn?.seat !== this.turn.seat) this.setTurn(undefined);
         break;
       case 'my_turn':
         this.setTurn(ev);
+        break;
+      case 'my_cards':
+        this.mine = { handId: ev.handId, seat: ev.seat, cards: ev.cards };
+        if (this.turn) this.renderBar();
+        break;
+      case 'hand_start':
+        this.board = [];
+        break;
+      case 'street':
+        this.board = ev.board;
         break;
       case 'action':
         if (this.turn && ev.handId === this.turn.handId && ev.seat === this.turn.seat) this.setTurn(undefined);
@@ -280,7 +296,11 @@ export class PlayView {
       return Math.max(t.minRaiseTo, Math.min(t.maxRaiseTo, to));
     };
     const verb = t.toCall === 0 ? 'Bet' : 'Raise to';
+    const m = this.mine && this.mine.handId === t.handId && this.mine.seat === t.seat ? this.mine.cards : undefined;
+    const card = (c: Card) => `<span class="midcard ${isRed(c[1]) ? 'red' : ''}"><span class="mc-rank">${rankLabel(c[0])}</span><span class="mc-suit">${suitGlyph(c[1])}</span></span>`;
+    const mineRow = m ? `<div class="ab-mine">${m.map(card).join('')}<span class="ab-handname">${describeHand(m, this.board)}</span></div>` : '';
     this.bar.innerHTML = `
+      ${mineRow}
       <div class="ab-top"><span class="ab-title">Your move</span><span class="ab-info">pot ${fmt(t.pot)}${t.toCall ? ` · ${fmt(t.toCall)} to call` : ''}</span><span class="ab-secs"></span></div>
       <div class="ab-timer"><div></div></div>
       <div class="ab-row">
