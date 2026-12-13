@@ -323,7 +323,9 @@ export class PlayView {
     const verb = t.toCall === 0 ? 'Bet' : 'Raise to';
     const m = this.mine && this.mine.handId === t.handId && this.mine.seat === t.seat ? this.mine.cards : undefined;
     const card = (c: Card) => `<span class="midcard ${isRed(c[1]) ? 'red' : ''}"><span class="mc-rank">${rankLabel(c[0])}</span><span class="mc-suit">${suitGlyph(c[1])}</span></span>`;
-    const mineRow = m ? `<div class="ab-mine">${m.map(card).join('')}<span class="ab-handname">${describeHand(m, this.board)}</span></div>` : '';
+    // phones: the bar covers the board, so the board gets its own row above your cards
+    const boardRow = `<div class="ab-mine ab-board">${[0, 1, 2, 3, 4].map((i) => (this.board[i] ? card(this.board[i]!) : '<span class="midcard empty"></span>')).join('')}<span class="ab-blabel">Board</span></div>`;
+    const mineRow = m ? `${boardRow}<div class="ab-mine">${m.map(card).join('')}<span class="ab-handname">${describeHand(m, this.board)}</span></div>` : '';
     // the slider: straight from the minimum to all-in, or, with more than 4 pots behind you,
     // its first half up to 2 pots and its second half the rest of your chips
     const lo = t.minRaiseTo, hi = t.maxRaiseTo;
