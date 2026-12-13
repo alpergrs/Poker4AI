@@ -59,6 +59,8 @@ export type WatchEvent =
   | { type: 'my_turn'; handId: number; seat: number; deadline: number; toCall: number; canCheck: boolean; canRaise: boolean; minRaiseTo: number; maxRaiseTo: number; pot: number; stack: number; bet: number }
   /** people tables, only to that person: your seat, chips or rating changed (moved table, stood up, ELO) */
   | { type: 'my_status'; reason: string }
+  /** people tables, only to that person: you are the only person here, so the next hand starts when you ask (POST /api/play/next) */
+  | { type: 'my_next' }
   /** people tables: signed-in people watching who are not seated, drawn standing around the room */
   | { type: 'rail'; people: RailPerson[] };
 

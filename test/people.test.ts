@@ -173,6 +173,28 @@ describe('people tables', () => {
     await until(() => rails().length > 0 && !app.lobby.railOf('p1').some((p) => p.name === 'Rana'));
   });
 
+  it('with one person at the table, the next hand waits until they ask for it', async () => {
+    const d = await person('Deniz');
+    await d.state();
+    const pd = page(d, true);
+    await pd.open;
+    await d.call('/api/play/sit', {});
+    const t = app.lobby.tables.get('p1')!;
+    const starts = () => pd.seen.filter((e) => e.type === 'hand_start').length;
+    await until(() => pd.seen.some((e) => e.type === 'my_next'));
+    const n = starts();
+    expect((await d.state()).next).toBe(true);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(starts()).toBe(n);
+    expect(t.currentHandId).toBeNull();
+    expect((await d.call('/api/play/next', {})).status).toBe(200);
+    await until(() => starts() > n);
+    expect((await d.state()).next).toBe(false);
+    await d.call('/api/play/leave', {});
+    await until(() => !t.snapshot().seats.some((x) => x.human));
+    pd.ws.close();
+  });
+
   it('seats people with house bots, takes their moves, keeps their chips, sits out the idle', async () => {
     const [a, b, c] = await Promise.all(['Ayla', 'Bora', 'Cem'].map(person));
     const pa = page(a, true);

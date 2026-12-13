@@ -143,6 +143,8 @@ main { flex: 1; min-height: 0; position: relative; }
 .sd-cards { display: flex; gap: 3px; flex: none; }
 .sd-cards .card-txt { background: #fbfaf5; padding: 1px 5px; border-radius: 4px; font-size: 16px; }
 .sd-hand { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.sd-board { display: flex; gap: 3px; padding: 2px 0 6px; }
+.sd-board .card-txt { background: #fbfaf5; padding: 1px 5px; border-radius: 4px; font-size: 16px; }
 .sd-row.won .sd-name, .sd-row.won .sd-hand { color: var(--green); }
 .sd-row.won .sd-hand { font-weight: 700; }
 @media (max-width: 700px) {
@@ -150,7 +152,7 @@ main { flex: 1; min-height: 0; position: relative; }
   .last-action { min-width: 0; }
   .showdown { min-width: 0; padding: 5px 8px 6px; }
   .sd-name { font-size: 11.5px; }
-  .sd-cards .card-txt { font-size: 13px; padding: 0 3px; }
+  .sd-cards .card-txt, .sd-board .card-txt { font-size: 13px; padding: 0 3px; }
   .sd-hand { font-size: 10.5px; }
   .la-bot { font-size: 11px; }
   .la-text { font-size: 24px; }

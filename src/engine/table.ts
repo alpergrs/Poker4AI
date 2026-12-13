@@ -280,13 +280,33 @@ export class Table {
   }
   get isHeld() { return this.held; }
 
+  /**
+   * People tables with one person: after a hand the next one waits until that person asks for it
+   * (the Next hand button), so they can look at the board and the showdown as long as they like.
+   */
+  private nextWait: string | null = null;
+  private lonePerson(): Seat | undefined {
+    if (this.room !== 'people') return undefined;
+    const people = this.seats.filter((s): s is Seat => this.eligible(s) && !!s.id.human);
+    return people.length === 1 ? people[0] : undefined;
+  }
+  /** the next hand is waiting for this person */
+  waitsFor(botId: string) { return !!this.nextWait && this.nextWait === botId && this.lonePerson()?.id.botId === botId; }
+  private waiting() { return !!this.nextWait && this.lonePerson()?.id.botId === this.nextWait; }
+  /** the person asks for the next hand */
+  next(botId: string) {
+    if (this.nextWait !== botId) return;
+    this.nextWait = null;
+    this.maybeStart();
+  }
+
   private maybeStart() {
-    if (this.hand || this.starting || this.held) return;
+    if (this.hand || this.starting || this.held || this.waiting()) return;
     if (this.seats.filter((s) => this.eligible(s)).length < 2) return;
     this.starting = true;
     this.later(this.cfg.betweenHandsMs, () => {
       this.starting = false;
-      if (!this.hand && !this.held && this.seats.filter((s) => this.eligible(s)).length >= 2) this.startHand();
+      if (!this.hand && !this.held && !this.waiting() && this.seats.filter((s) => this.eligible(s)).length >= 2) this.startHand();
     });
   }
 
@@ -299,6 +319,7 @@ export class Table {
   }
 
   private startHand() {
+    this.nextWait = null;
     this.button = this.nextEligible(this.button);
     const players = this.seats.flatMap((s, seat) => (this.eligible(s) ? [{ seat, botId: s.id.botId, stack: s.stack }] : []));
     const handId = this.hooks.nextHandId();
@@ -458,6 +479,11 @@ export class Table {
         ...(p.handName ? { handName: p.handName } : {}), unranked: this.unranked.includes(p.seat),
       })),
     });
+    const lone = this.lonePerson();
+    if (lone) {
+      this.nextWait = lone.id.botId;
+      this.hooks.toOwner(lone.id.ownerId, { type: 'my_next' });
+    }
     this.later(this.cfg.handEndDelayMs, () => {
       this.hand = null;
       this.unranked = [];

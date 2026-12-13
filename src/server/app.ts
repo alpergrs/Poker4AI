@@ -362,6 +362,7 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
         if (seg[2] === 'sit') people.sit(u);
         else if (seg[2] === 'leave') people.leave(u);
         else if (seg[2] === 'refill') people.refill(u);
+        else if (seg[2] === 'next') people.next(u);
         else if (seg[2] === 'start') {
           const t = people.state(u).seat?.tableId;
           if (t) house.startNow(t);

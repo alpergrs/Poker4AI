@@ -16,6 +16,8 @@ export interface PlayState {
   /** while seated: how long until house bots sit down at your table, or null when it is not waiting */
   houseInMs?: number | null;
   turn: MyTurn | null;
+  /** you are the only person at your table and the next hand waits for you */
+  next?: boolean;
   history: { at: number; delta: number; kind: string; handId: number | null; detail: string }[];
   rules: { buyIn: number; turnMs: number; refillCooldownMs: number; dailyPairCap: number; k: number; startElo: number; sitOutAfter: number };
 }
@@ -54,6 +56,8 @@ export class PlayView {
   /** your hole cards and the board, shown in the action bar on phones (where it covers the hole cards) */
   private mine?: { handId: number; seat: number; cards: Card[] };
   private board: Card[] = [];
+  /** the next hand waits for you (you are the only person at the table) */
+  private next = false;
   /** the card folded to one line (the default on phones, where it would cover the far seats) */
   private mini = (() => {
     const saved = localStorage.getItem('p4ai.playCardMini');
@@ -84,8 +88,12 @@ export class PlayView {
     };
     tick();
     window.addEventListener('keydown', (e) => {
-      if (!this.active || !this.turn || this.busy || (e.target as HTMLElement)?.closest('input, textarea, select')) return;
+      if (!this.active || this.busy || (e.target as HTMLElement)?.closest('input, textarea, select')) return;
       const k = e.key.toLowerCase();
+      if (!this.turn) {
+        if (k === 'n' && this.next && !this.bar.classList.contains('hidden')) void this.nextHand();
+        return;
+      }
       if (k === 'f') this.act('fold');
       else if (k === 'c' || k === 'k') this.act(this.turn.canCheck ? 'check' : 'call');
       else if (k === 'r' && this.turn.canRaise) this.act('raise', this.raiseTo);
@@ -126,6 +134,7 @@ export class PlayView {
     this.refillAt = s.refillInMs > 0 ? Date.now() + s.refillInMs : 0;
     if (s.turn && (!this.turn || this.turn.handId !== s.turn.handId || this.turn.deadline !== s.turn.deadline)) this.setTurn(s.turn);
     if (!s.turn && this.turn && !s.seat) this.setTurn(undefined);
+    if (!!s.next !== this.next) { this.next = !!s.next; this.renderBar(); }
     // follow the person to their table (they sat down, or the tables were merged)
     if (this.active && s.seat && s.seat.tableId !== this.watching) this.hooks.watch(s.seat.tableId);
     this.render();
@@ -148,6 +157,11 @@ export class PlayView {
         break;
       case 'hand_start':
         this.board = [];
+        if (this.next) { this.next = false; this.renderBar(); }
+        break;
+      case 'my_next':
+        this.next = true;
+        this.renderBar();
         break;
       case 'street':
         this.board = ev.board;
@@ -289,7 +303,15 @@ export class PlayView {
   // ------------------------------------------------------------------ the action bar
   private renderBar() {
     const t = this.turn;
-    const show = this.active && !!t && (!this.watching || this.watching === this.tableId);
+    const here = this.active && (!this.watching || this.watching === this.tableId);
+    // between hands, when you are the only person here: one button starts the next hand
+    if (here && !t && this.next) {
+      this.bar.classList.remove('hidden');
+      this.bar.innerHTML = `<div class="ab-row"><button class="ab-btn ab-raise ab-next" title="N">Next hand</button></div><div class="ab-err"></div>`;
+      this.bar.querySelector('.ab-next')!.addEventListener('click', () => void this.nextHand());
+      return;
+    }
+    const show = here && !!t;
     this.bar.classList.toggle('hidden', !show);
     if (!show || !t) return;
     const callAll = t.toCall >= t.stack;
@@ -352,6 +374,23 @@ export class PlayView {
     this.bar.querySelectorAll<HTMLButtonElement>('[data-to]').forEach((b) => b.addEventListener('click', () => setTo(Number(b.dataset.to))));
     this.bar.querySelectorAll<HTMLButtonElement>('[data-a]').forEach((b) =>
       b.addEventListener('click', () => this.act(b.dataset.a!, b.dataset.a === 'raise' ? this.raiseTo : 0)));
+  }
+
+  private async nextHand() {
+    if (this.busy) return;
+    this.busy = true;
+    this.bar.querySelectorAll<HTMLButtonElement>('button').forEach((b) => (b.disabled = true));
+    try {
+      await api('api/play/next', { body: {} });
+      this.next = false;
+      this.renderBar();
+    } catch (e) {
+      const err = this.bar.querySelector('.ab-err');
+      if (err) err.textContent = (e as Error).message;
+      this.bar.querySelectorAll<HTMLButtonElement>('button').forEach((b) => (b.disabled = false));
+    } finally {
+      this.busy = false;
+    }
   }
 
   private async act(action: string, amount = 0) {

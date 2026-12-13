@@ -102,6 +102,8 @@ export class TableView {
   private showdownHand = 0;
   private showdownAt = 0;
   private board: THREE.Mesh[] = [];
+  /** the board's cards as text, for the showdown panel */
+  private boardCards: string[] = [];
   private potPile?: THREE.Group;
   private potAmount = 0;
   private button: THREE.Mesh;
@@ -571,7 +573,8 @@ export class TableView {
     this.showdownHand = ev.handId;
     this.showdownAt = performance.now();
     const esc = (t: string) => t.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-    this.showdown.innerHTML = `<div class="sd-title">Showdown · hand #${ev.handId}</div>` + ev.reveals.map((r) => {
+    this.showdown.innerHTML = `<div class="sd-title">Showdown · hand #${ev.handId}</div>`
+      + (this.boardCards.length ? `<div class="sd-board">${this.boardCards.map(cardHtml).join('')}</div>` : '') + ev.reveals.map((r) => {
       const name = this.seats[r.seat]?.info?.botName ?? `Seat ${r.seat + 1}`;
       return `<div class="sd-row" data-seat="${r.seat}">
         <div class="sd-top"><span class="sd-name">${esc(name)}</span><span class="sd-cards">${r.cards.map(cardHtml).join('')}</span></div>
@@ -704,6 +707,7 @@ export class TableView {
     }
     for (const c of this.board) this.scene.remove(c);
     this.board = [];
+    this.boardCards = [];
     for (const o of this.loose) this.scene.remove(o);
     this.loose = [];
     this.setPot(0);
@@ -874,6 +878,7 @@ export class TableView {
       this.refreshSeat(sv);
     }
     for (const sv of this.seats) if (!sv.inHand && sv.info) sv.label.classList.add('out');
+    this.boardCards = [...h.board];
     h.board.forEach((c, idx) => {
       const m = this.makeCard(c);
       m.position.set(-0.72 + idx * 0.36, CARD_Y, -0.12);
@@ -944,6 +949,7 @@ export class TableView {
     if (this.buttonSeat >= 0) this.nextSeat = this.actsAfter(this.buttonSeat);
     await this.sweepBets();
     this.setPot(ev.pot);
+    this.boardCards = [...ev.board];
     const newCards = ev.board.slice(this.board.length);
     const start = this.board.length;
     newCards.forEach((c, i) => {

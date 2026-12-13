@@ -96,6 +96,7 @@ export class People {
       canRefill: !t && p.chips === 0 && refillInMs === 0,
       refillInMs,
       turn: turn ? this.turnEvent(turn) : null,
+      next: !!t && t.waitsFor(b.id),
       history: this.db.eloEvents(u.id, 15).map((e) => ({ at: e.at, delta: e.delta, kind: e.kind, handId: e.hand_id, detail: e.detail })),
       rules: {
         buyIn: this.buyIn, turnMs: this.cfg.people.table.turnMs, refillCooldownMs: this.cfg.people.refillCooldownMs,
@@ -165,6 +166,12 @@ export class People {
     if (err && err.type === 'error') throw new PlayError(400, err.code, err.message);
     const ok = got.find((m) => m.type === 'move_ok');
     return ok && ok.type === 'move_ok' ? { action: ok.action, amount: ok.amount } : { action, amount };
+  }
+
+  /** the only person at the table asks for the next hand */
+  next(u: UserRow) {
+    const { b } = this.ensure(u);
+    this.lobby.tableOf(b.id)?.next(b.id);
   }
 
   /** the people table with the most people that still has room for one more, or a new one */
