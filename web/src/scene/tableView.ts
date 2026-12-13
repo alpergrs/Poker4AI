@@ -714,6 +714,7 @@ export class TableView {
         ev.seats.forEach((s) => this.setSeat(s));
         this.clearTable();
         this.handId = 0;
+        this.nextSeat = null;
         this.lastAction.classList.add('hidden');
         this.hideShowdown();
         if (ev.hand) this.applySnapshot(ev.hand);
@@ -745,6 +746,7 @@ export class TableView {
       case 'turn': {
         for (const sv of this.seats) { sv.turnDeadline = 0; sv.label.classList.remove('turn'); this.refreshSeat(sv); }
         const sv = this.seats[ev.seat];
+        this.nextSeat = sv;
         sv.turnStart = Date.now();
         sv.turnDeadline = ev.deadline;
         sv.label.classList.add('turn');
@@ -787,6 +789,8 @@ export class TableView {
     // (your cards for this hand may have come just before it)
     for (const [seat, c] of this.myCards) if (c.handId !== ev.handId) this.myCards.delete(seat);
     this.myFolded.clear();
+    this.nextSeat = null;
+    this.buttonSeat = ev.button;
     const btn = this.seats[ev.button];
     this.button.visible = true;
     const from = this.button.position.clone();
@@ -825,6 +829,7 @@ export class TableView {
   /** joined mid-hand: lay out cards, bets and pot without animation */
   private applySnapshot(h: HandSnapshot) {
     this.handId = h.handId;
+    this.buttonSeat = h.button;
     const btn = this.seats[h.button];
     this.button.visible = true;
     this.button.position.copy(btn.btnPos);
@@ -868,6 +873,7 @@ export class TableView {
       sv.turnDeadline = h.turn.deadline;
       sv.label.classList.add('turn');
       this.refreshSeat(sv);
+      this.nextSeat = sv;
     }
   }
 
@@ -914,9 +920,13 @@ export class TableView {
       sv.character.react('act', 0.5);
     }
     this.refreshSeat(sv);
+    // blinds are followed by the first real turn straight away; after a move, look ahead
+    if (!ev.action.startsWith('post')) this.nextSeat = this.actsAfter(ev.seat);
   }
 
   private async onStreet(ev: Extract<WatchEvent, { type: 'street' }>) {
+    // after the flop, turn and river the first to act sits left of the button
+    if (this.buttonSeat >= 0) this.nextSeat = this.actsAfter(this.buttonSeat);
     await this.sweepBets();
     this.setPot(ev.pot);
     const newCards = ev.board.slice(this.board.length);
@@ -932,6 +942,7 @@ export class TableView {
   }
 
   private async onHandEnd(ev: Extract<WatchEvent, { type: 'hand_end' }>) {
+    this.nextSeat = null;
     for (const sv of this.seats) { sv.turnDeadline = 0; sv.label.classList.remove('turn'); }
     await this.sweepBets();
     const total = ev.pots.reduce((a, p) => a + p.amount, 0);
@@ -1185,15 +1196,18 @@ export class TableView {
     const k = Math.min(1, dt * (this.headHome ? 5 : 1.3));
     const ease = (v: number, to: number) => v + (to - v) * k;
     if (this.headHome) {
+      this.headVel.yaw = 0; this.headVel.pitch = 0;
       h.yaw = ease(h.yaw, 0); h.pitch = ease(h.pitch, 0); h.panX = ease(h.panX, 0); h.panY = ease(h.panY, 0); h.zoom = ease(h.zoom, 1);
       if (Math.abs(h.yaw) + Math.abs(h.pitch) + Math.abs(h.panX) + Math.abs(h.panY) + Math.abs(h.zoom - 1) < 0.003) { this.resetHead(true); this.headHome = false; }
       return;
     }
     const following = performance.now() - this.headTouched >= IDLE_FOLLOW_MS;
     if (following !== this.followShown) { this.followShown = following; this.followBtn.classList.toggle('on', following); }
-    if (!following) return;
+    if (!following) { this.headVel.yaw = 0; this.headVel.pitch = 0; return; }
     const wall = Date.now();
-    const turn = this.seats.find((s) => s.turnDeadline > wall);
+    // whoever is to act; between moves, whoever acts next (see onAction), so the view does not
+    // swing back to the middle and out again after every move
+    const turn = this.seats.find((s) => s.turnDeadline > wall) ?? this.nextSeat ?? undefined;
     let yaw = 0, pitch = 0;
     if (turn && turn !== this.povSeat && this.povSeat) {
       const sv = this.povSeat;
@@ -1207,11 +1221,34 @@ export class TableView {
       yaw = Math.atan2(Math.sin(yaw), Math.cos(yaw));
       pitch = Math.asin(d.y) - Math.asin(d0.y);
     }
-    const dy = Math.atan2(Math.sin(yaw - h.yaw), Math.cos(yaw - h.yaw));
-    h.yaw += dy * k;
-    h.pitch = ease(h.pitch, pitch);
+    // a soft spring: starts and stops gently, about two seconds from one player to the next
+    const v = this.headVel;
+    const w = 2.2;
+    const n = Math.ceil(Math.min(dt, 0.5) / 0.02);
+    const s = Math.min(dt, 0.5) / Math.max(1, n);
+    for (let i = 0; i < n; i++) {
+      const dy = Math.atan2(Math.sin(yaw - h.yaw), Math.cos(yaw - h.yaw));
+      v.yaw += (w * w * dy - 2 * w * v.yaw) * s;
+      v.pitch += (w * w * (pitch - h.pitch) - 2 * w * v.pitch) * s;
+      h.yaw += v.yaw * s;
+      h.pitch += v.pitch * s;
+    }
     h.panX = ease(h.panX, 0);
     h.panY = ease(h.panY, 0);
+  }
+
+  private headVel = { yaw: 0, pitch: 0 };
+  /** who acts next once the current move is made: the turn holder until they act, then a guess */
+  private nextSeat: SeatView | null = null;
+  private buttonSeat = -1;
+
+  /** the next player round the table after `seat` who can still act */
+  private actsAfter(seat: number): SeatView | null {
+    for (let i = 1; i < this.seats.length; i++) {
+      const sv = this.seats[(seat + i) % this.seats.length];
+      if (sv.inHand && !sv.folded && (sv.info?.stack ?? 0) > 0) return sv;
+    }
+    return null;
   }
 
   /** turning (left button, one finger), leaning (middle/right button, two fingers) and zoom (wheel, pinch) */
