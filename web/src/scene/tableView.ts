@@ -15,7 +15,6 @@ const TABLE_Y = 0.78;
 /** how long the last showdown stays up at most (it goes sooner when you make your next move) */
 const SHOWDOWN_MS = 25_000;
 /** in the view from your seat: after this long without a touch, the view turns to whoever is to act */
-const IDLE_FOLLOW_MS = 30_000;
 const CARD_Y = TABLE_Y + 0.004;
 const SEAT_ANGLES = [120, 180, 240, 300, 0, 60].map((d) => (d * Math.PI) / 180);
 /** the rail: where people who watch a people table stand, at the back of the room (centre first) */
@@ -184,15 +183,14 @@ export class TableView {
     pov.className = 'pov-btn';
     povBar.appendChild(pov);
     pov.addEventListener('click', () => this.togglePov());
-    // in the view from your seat: follow the action now, without waiting IDLE_FOLLOW_MS (or stop following)
+    // in the view from your seat: follow the action, only when asked (or stop following)
     this.followBtn.className = 'follow-btn hidden';
     this.followBtn.innerHTML = '<span class="pov-ico">⟳</span> Follow';
-    this.followBtn.title = 'Turn to whoever is to act, now (any drag stops it)';
+    this.followBtn.title = 'Turn to whoever is to act (any drag stops it)';
     povBar.appendChild(this.followBtn);
     this.followBtn.addEventListener('click', () => {
-      const following = performance.now() - this.headTouched >= IDLE_FOLLOW_MS;
       this.headHome = false;
-      this.headTouched = following ? performance.now() : performance.now() - IDLE_FOLLOW_MS;
+      this.following = !this.following;
     });
     this.onPovChange = (available, on) => {
       povBar.classList.toggle('hidden', !available);
@@ -1197,8 +1195,8 @@ export class TableView {
   private readonly headRight = new THREE.Vector3();
   private readonly headUp = new THREE.Vector3();
   private headHome = false;
-  /** the last time the viewer turned, moved or zoomed the view from their seat */
-  private headTouched = performance.now();
+  /** Follow is on: the view turns to whoever is to act; the Follow button turns it on, a drag off */
+  private following = false;
   private followBtn = document.createElement('button');
   private followShown = false;
   private pointers = new Map<number, { x: number; y: number; button: number }>();
@@ -1209,10 +1207,9 @@ export class TableView {
   private resetHead(now = false) {
     if (now) Object.assign(this.head, { yaw: 0, pitch: 0, panX: 0, panY: 0, zoom: 1 });
     else this.headHome = true;
-    this.headTouched = performance.now();
   }
 
-  /** after IDLE_FOLLOW_MS without a touch, look at whoever is to act (or the middle when it is you) */
+  /** with Follow on, look at whoever is to act (or the middle when it is you) */
   private steerHead(dt: number) {
     const h = this.head;
     const k = Math.min(1, dt * (this.headHome ? 5 : 1.3));
@@ -1223,7 +1220,7 @@ export class TableView {
       if (Math.abs(h.yaw) + Math.abs(h.pitch) + Math.abs(h.panX) + Math.abs(h.panY) + Math.abs(h.zoom - 1) < 0.003) { this.resetHead(true); this.headHome = false; }
       return;
     }
-    const following = performance.now() - this.headTouched >= IDLE_FOLLOW_MS;
+    const following = this.following;
     if (following !== this.followShown) { this.followShown = following; this.followBtn.classList.toggle('on', following); }
     if (!following) { this.headVel.yaw = 0; this.headVel.pitch = 0; return; }
     const wall = Date.now();
@@ -1277,7 +1274,7 @@ export class TableView {
 
   /** turning (left button, one finger), leaning (middle/right button, two fingers) and zoom (wheel, pinch) */
   private povPointer(canvas: HTMLCanvasElement) {
-    const touched = () => { this.headTouched = performance.now(); this.headHome = false; };
+    const touched = () => { this.following = false; this.headHome = false; };
     const lean = (dx: number, dy: number) => {
       // a quarter of the view, measured at the middle of the table
       const visH = 2 * 3 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
