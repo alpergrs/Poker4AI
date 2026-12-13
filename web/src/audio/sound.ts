@@ -97,16 +97,23 @@ class Sound {
       pick();
       speechSynthesis.addEventListener?.('voiceschanged', pick);
     }
-    const unlock = () => {
+    // phones (iPhones above all) allow speech only after the page has spoken once during a tap,
+    // and count the end of a tap, not its start: so a silent word is said on the first one
+    const events = ['pointerdown', 'pointerup', 'touchend', 'click', 'keydown'];
+    const unlock = (e: Event) => {
       this.unlocked = true;
       this.ensure();
       void this.ctx?.resume();
-      window.removeEventListener('pointerdown', unlock);
-      window.removeEventListener('keydown', unlock);
+      if (e.type === 'pointerdown' && (e as PointerEvent).pointerType !== 'mouse') { this.onChange?.(); return; }
+      if ('speechSynthesis' in window) {
+        const u = new SpeechSynthesisUtterance(' ');
+        u.volume = 0;
+        speechSynthesis.speak(u);
+      }
+      for (const ev of events) window.removeEventListener(ev, unlock);
       this.onChange?.();
     };
-    window.addEventListener('pointerdown', unlock);
-    window.addEventListener('keydown', unlock);
+    for (const ev of events) window.addEventListener(ev, unlock);
   }
 
   save() {
@@ -271,9 +278,12 @@ class Sound {
     u.rate = v.rate;
     u.volume = Math.min(1, this.settings.volume * 1.2);
     // never let calls pile up behind a slow voice: the newest move is the one worth hearing
-    if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
+    // (Safari drops a word spoken right after a cancel, so it waits a moment then)
+    const busy = speechSynthesis.speaking || speechSynthesis.pending;
+    if (busy) speechSynthesis.cancel();
     const go = () => speechSynthesis.speak(u);
-    if (v.tag && this.settings.effects) setTimeout(go, v.tag === 'roar' || v.tag === 'whoo' ? 450 : 250);
+    const wait = v.tag && this.settings.effects ? (v.tag === 'roar' || v.tag === 'whoo' ? 450 : 250) : busy ? 60 : 0;
+    if (wait) setTimeout(go, wait);
     else go();
   }
 }
