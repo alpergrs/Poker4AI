@@ -301,28 +301,6 @@ export class PlayView {
     const m = this.mine && this.mine.handId === t.handId && this.mine.seat === t.seat ? this.mine.cards : undefined;
     const card = (c: Card) => `<span class="midcard ${isRed(c[1]) ? 'red' : ''}"><span class="mc-rank">${rankLabel(c[0])}</span><span class="mc-suit">${suitGlyph(c[1])}</span></span>`;
     const mineRow = m ? `<div class="ab-mine">${m.map(card).join('')}<span class="ab-handname">${describeHand(m, this.board)}</span></div>` : '';
-    this.bar.innerHTML = `
-      ${mineRow}
-      <div class="ab-top"><span class="ab-title">Your move</span><span class="ab-info">pot ${fmt(t.pot)}${t.toCall ? ` · ${fmt(t.toCall)} to call` : ''}</span><span class="ab-secs"></span></div>
-      <div class="ab-timer"><div></div></div>
-      <div class="ab-row">
-        <button class="ab-btn ab-fold" data-a="fold" title="F">Fold</button>
-        ${t.canCheck
-          ? `<button class="ab-btn ab-call" data-a="check" title="C">Check</button>`
-          : `<button class="ab-btn ab-call" data-a="call" title="C">${callAll ? 'All-in' : 'Call'} ${fmt(Math.min(t.toCall, t.stack))}</button>`}
-        ${t.canRaise ? `<button class="ab-btn ab-raise" data-a="raise" title="R">${verb} <b class="ab-amt">${fmt(this.raiseTo)}</b></button>` : ''}
-      </div>
-      ${t.canRaise ? `
-      <div class="ab-row ab-sizes">
-        <button data-to="${t.minRaiseTo}">Min</button>
-        <button data-to="${pot(0.5)}">½ pot</button>
-        <button data-to="${pot(1)}">Pot</button>
-        <button data-to="${t.maxRaiseTo}">All-in</button>
-        <input type="range" min="0" max="${STEPS}" step="1" value="0">
-      </div>` : ''}
-      <div class="ab-err"></div>`;
-    const amt = this.bar.querySelector<HTMLElement>('.ab-amt');
-    const range = this.bar.querySelector<HTMLInputElement>('input[type=range]');
     // the slider: straight from the minimum to all-in, or, with more than 4 pots behind you,
     // its first half up to 2 pots and its second half the rest of your chips
     const lo = t.minRaiseTo, hi = t.maxRaiseTo;
@@ -336,6 +314,34 @@ export class PlayView {
       if (mid < 0) return hi > lo ? ((v - lo) / (hi - lo)) * STEPS : 0;
       return v <= mid ? (mid > lo ? ((v - lo) / (mid - lo)) * STEPS / 2 : 0) : STEPS / 2 + (hi > mid ? ((v - mid) / (hi - mid)) * STEPS / 2 : 0);
     };
+    // Min, ½ pot, Pot and All-in as marks on the slider's line; a mark too close to one already
+    // placed is left out (Min and All-in always show)
+    const marks: { label: string; to: number; f: number }[] = [];
+    for (const [label, to] of [['Min', lo], ['All-in', hi], ['½ pot', pot(0.5)], ['Pot', pot(1)]] as const) {
+      const f = toPos(to) / STEPS;
+      if (marks.some((k) => Math.abs(k.f - f) < 0.16)) continue;
+      marks.push({ label, to, f });
+    }
+    const markHtml = marks.map((k) => `<button class="ab-mark${k.f < 0.05 ? ' start' : k.f > 0.95 ? ' end' : ''}" data-to="${k.to}" style="left:calc(9px + (100% - 18px) * ${k.f.toFixed(4)})">${k.label}</button>`).join('');
+    this.bar.innerHTML = `
+      ${mineRow}
+      <div class="ab-top"><span class="ab-title">Your move</span><span class="ab-info">pot ${fmt(t.pot)}${t.toCall ? ` · ${fmt(t.toCall)} to call` : ''}</span><span class="ab-secs"></span></div>
+      <div class="ab-timer"><div></div></div>
+      <div class="ab-row">
+        <button class="ab-btn ab-fold" data-a="fold" title="F">Fold</button>
+        ${t.canCheck
+          ? `<button class="ab-btn ab-call" data-a="check" title="C">Check</button>`
+          : `<button class="ab-btn ab-call" data-a="call" title="C">${callAll ? 'All-in' : 'Call'} ${fmt(Math.min(t.toCall, t.stack))}</button>`}
+        ${t.canRaise ? `<button class="ab-btn ab-raise" data-a="raise" title="R">${verb} <b class="ab-amt">${fmt(this.raiseTo)}</b></button>` : ''}
+      </div>
+      ${t.canRaise ? `
+      <div class="ab-slider">
+        <input type="range" min="0" max="${STEPS}" step="1" value="0">
+        <div class="ab-marks">${markHtml}</div>
+      </div>` : ''}
+      <div class="ab-err"></div>`;
+    const amt = this.bar.querySelector<HTMLElement>('.ab-amt');
+    const range = this.bar.querySelector<HTMLInputElement>('input[type=range]');
     const setTo = (v: number, fromSlider = false) => {
       this.raiseTo = Math.max(lo, Math.min(hi, Math.round(v)));
       if (amt) amt.textContent = this.raiseTo === hi ? `${fmt(this.raiseTo)} (all-in)` : fmt(this.raiseTo);

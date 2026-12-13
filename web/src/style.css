@@ -432,14 +432,21 @@ main { flex: 1; min-height: 0; position: relative; }
 .ab-timer > div { height: 100%; background: var(--gold); }
 .ab-row { display: flex; gap: 8px; }
 .ab-btn { flex: 1; border-radius: 10px; padding: 11px 6px; font-weight: 900; font-size: 14px; border: 1px solid var(--line); background: #1d2433; white-space: nowrap; }
-.ab-btn:disabled, .ab-sizes button:disabled { opacity: 0.55; cursor: default; }
+.ab-btn:disabled, .ab-mark:disabled { opacity: 0.55; cursor: default; }
 .ab-fold { color: #ffb3b5; }
 .ab-call { background: #1f3a2b; border-color: #2f6b47; color: #bff5d4; }
 .ab-raise { background: var(--gold); border-color: var(--gold); color: #1a1300; flex: 1.4; }
-.ab-sizes { margin-top: 8px; flex-wrap: wrap; align-items: center; }
-.ab-sizes button { flex: 1; background: #161b26; border: 1px solid var(--line); border-radius: 9px; padding: 9px 4px; font-size: 14px; font-weight: 800; white-space: nowrap; }
-.ab-sizes button:hover:not(:disabled) { border-color: var(--gold); color: var(--gold); }
-.ab-sizes input[type=range] { flex: 1 1 100%; accent-color: var(--gold); margin: 6px 0 0; height: 26px; cursor: pointer; }
+/* the raise slider, with Min, ½ pot, Pot and All-in as marks under its line */
+.ab-slider { position: relative; margin-top: 8px; padding-bottom: 26px; }
+.ab-slider input[type=range] { display: block; width: 100%; accent-color: var(--gold); margin: 0; height: 26px; cursor: pointer; }
+.ab-marks { position: absolute; left: 0; right: 0; bottom: 0; height: 26px; }
+.ab-mark { position: absolute; top: 0; transform: translateX(-50%); background: none; border: none; padding: 6px 4px 2px; font-size: 12px; font-weight: 800; color: var(--muted); white-space: nowrap; }
+.ab-mark::before { content: ''; position: absolute; left: 50%; top: 0; width: 2px; height: 5px; margin-left: -1px; background: var(--muted); border-radius: 1px; }
+.ab-mark.start { transform: translateX(-9px); }
+.ab-mark.start::before { left: 9px; }
+.ab-mark.end { transform: translateX(calc(-100% + 9px)); }
+.ab-mark.end::before { left: auto; right: 8px; }
+.ab-mark:hover:not(:disabled) { color: var(--gold); }
 .ab-err { color: #ffb3b5; font-size: 12px; margin-top: 6px; min-height: 0; }
 .ab-err:empty { display: none; }
 .seat-label.human .owner-dot { display: none; }
