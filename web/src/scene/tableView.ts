@@ -158,6 +158,12 @@ export class TableView {
     this.controls.screenSpacePanning = true;
     this.renderer.domElement.addEventListener('dblclick', () => { if (this.povActive()) this.resetHead(); else this.panHome = true; });
     this.povPointer(this.renderer.domElement);
+    // read-only, for tuning the camera from the browser console: where it is and what it looks at
+    (window as unknown as { p4aiCamera: () => unknown }).p4aiCamera = () => {
+      const r = (v: THREE.Vector3) => [+v.x.toFixed(3), +v.y.toFixed(3), +v.z.toFixed(3)];
+      const me = this.mySeat();
+      return { pos: r(this.camera.position), target: r(this.controls.target), fov: this.camera.fov, seat: me?.seat, seatPos: me && r(me.charPos), pov: this.povMix };
+    };
     // the camera carries your own cards in the view from your seat, so it is part of the scene
     this.scene.add(this.camera);
     this.controls.addEventListener('start', () => { this.panHome = false; });
@@ -1060,11 +1066,14 @@ export class TableView {
     this.povWanted = !this.povWanted;
     localStorage.setItem('p4ai.pov', this.povWanted ? '1' : '0');
     // out of your seat: the table view looks over your shoulder, you a little right of the middle
+    // (the angle Alper set by hand, turned round to whichever seat is yours)
     if (!this.povWanted && this.povSeat && this.povMix > 0) {
       const p = this.povSeat.charPos;
-      const az = Math.atan2(p.x, p.z) - 0.35;
-      this.orbitTarget.set(Math.sin(az) * 0.55, 0.45, Math.cos(az) * 0.55);
-      this.orbitPos.set(Math.sin(az) * 6.3, 4.2, Math.cos(az) * 6.3).add(this.orbitTarget);
+      const az = Math.atan2(p.x, p.z);
+      const c = Math.cos(az), s = Math.sin(az);
+      const turn = (out: THREE.Vector3, x: number, y: number, z: number) => out.set(x * c + z * s, y, -x * s + z * c);
+      turn(this.orbitTarget, 0.632, 0.667, 1.283);
+      turn(this.orbitPos, -4.187, 3.035, 6.07);
     }
     this.updatePov(0);
   }

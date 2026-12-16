@@ -493,6 +493,8 @@ main { flex: 1; min-height: 0; position: relative; }
 .rail-label { position: absolute; left: 0; top: 0; font-size: 10.5px; font-weight: 700; color: #d8d4c8; background: rgba(12, 15, 22, 0.7); border-radius: 6px; padding: 1px 6px; white-space: nowrap; pointer-events: none; }
 /* the Play card sits top right: the last move and showdown go below it */
 .view-table.playing .side-info { top: max(30%, 250px); }
+/* with the Play card folded to one line there is room higher up */
+@media (min-width: 701px) { .view-table.playing:has(.play-card.mini) .side-info { top: 120px; } }
 @media (max-width: 700px) {
   .view-table.playing .side-info { top: 54px; }
 }
