@@ -25,6 +25,8 @@ export class House {
   private waiting = new Map<string, number>();
   /** people tables: tableId -> how many house bots its host chose (instead of filling up) */
   private chosen = new Map<string, number>();
+  /** per table, the house bots its host sent away; + Bot does not bring them back */
+  private sentAway = new Map<string, Set<string>>();
   private timers = new Set<NodeJS.Timeout>();
   private tick: NodeJS.Timeout | undefined;
   private listener = () => this.check();
@@ -61,11 +63,15 @@ export class House {
   }
 
   /** a house bot that is not playing anywhere, preferably with a character not yet at that table */
-  private idleBot(avoid: Set<string>): BotRow {
+  private idleBot(avoid: Set<string>, opts: { random?: boolean; not?: Set<string> } = {}): BotRow {
     const mine = this.db.botsOf(this.userId);
     const free = mine.filter((b) => !this.conns.has(b.id) && !this.lobby.tableOf(b.id));
-    const pick = free.find((b) => !avoid.has(b.character_id)) ?? free[0];
+    const fits = free.filter((b) => !avoid.has(b.character_id) && !opts.not?.has(b.id));
+    const pick = opts.random ? fits[Math.floor(Math.random() * fits.length)] : fits[0];
     if (pick) return pick;
+    // the host asked for a bot and every idle one was sent away from this table: a new character comes
+    const fresh = CHARACTER_IDS.some((c) => !mine.some((b) => b.character_id === c) && !avoid.has(c));
+    if (!(opts.random && fresh) && free[0]) return free.find((b) => !avoid.has(b.character_id)) ?? free[0];
     const used = new Set(mine.map((b) => b.character_id));
     const characterId = CHARACTER_IDS.find((c) => !used.has(c) && !avoid.has(c)) ?? CHARACTER_IDS[mine.length % CHARACTER_IDS.length];
     let name = `House ${cap(characterId)}`;
@@ -102,6 +108,9 @@ export class House {
     if (!s || s.ownerId !== this.userId) return false;
     // the count first: leaving can report a seat change, and with it run check()
     this.chosen.set(t.id, this.houseCount(t) - 1);
+    // remembered, so + Bot brings someone else
+    if (!this.sentAway.has(t.id)) this.sentAway.set(t.id, new Set());
+    this.sentAway.get(t.id)!.add(s.botId);
     this.lobby.leave(s.botId, 'removed');
     this.waiting.delete(t.id);
     this.check();
@@ -111,7 +120,8 @@ export class House {
   /** the host of a people table seats a house bot in this empty chair, now */
   add(t: Table, seat: number) {
     if (t.snapshot().seats.some((x) => x.seat === seat)) return false;
-    const b = this.idleBot(new Set(t.snapshot().seats.map((s) => s.characterId)));
+    // a random idle bot, not one already at the table nor one the host sent away from it
+    const b = this.idleBot(new Set(t.snapshot().seats.map((s) => s.characterId)), { random: true, not: this.sentAway.get(t.id) });
     // the count first: sitting down runs check(), which would send the extra bot away again
     this.chosen.set(t.id, this.houseCount(t) + 1);
     this.sit(b, t.id, seat);
@@ -137,7 +147,7 @@ export class House {
       const house = seats.filter((s) => s.ownerId === this.userId && !t.isLeaving(s.botId));
       const real = seats.filter((s) => s.ownerId !== this.userId && s.botConnected);
       let want = real.length ? Math.max(0, this.cfg.house.fillTo - real.length) : 0;
-      if (!real.length) this.chosen.delete(t.id);
+      if (!real.length) { this.chosen.delete(t.id); this.sentAway.delete(t.id); }
       else if (this.chosen.has(t.id)) want = this.chosen.get(t.id)!;
 
       if (house.length < want && t.freeSeats > 0) {

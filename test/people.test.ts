@@ -222,6 +222,8 @@ describe('people tables', () => {
     const free = [0, 1, 2, 3, 4, 5].find((i) => !t.snapshot().seats.some((x) => x.seat === i))!;
     expect((await e.call('/api/play/bot-add', { seat: free })).status).toBe(200);
     expect(t.snapshot().seats.some((x) => x.seat === free && !x.human)).toBe(true);
+    // not the bot that was just sent away
+    expect(t.snapshot().seats.find((x) => x.seat === free)!.botId).not.toBe(gone.botId);
     expect((await e.call('/api/play/bot-add', { seat: free })).status).toBe(400);
     await new Promise((r) => setTimeout(r, 600));
     expect(t.snapshot().seats.some((x) => x.seat === free && !x.human)).toBe(true);
