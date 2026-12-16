@@ -501,6 +501,8 @@ main { flex: 1; min-height: 0; position: relative; }
 @media (min-width: 701px) {
   .view-table.playing .owner-hud { left: auto; right: calc(340px + 16px); transform: none; }
   .view-table.playing .act-bar { bottom: 246px; }
+  /* in your own view (V): at the bottom, ending just left of your cards */
+  .view-table.playing:has(.pov-btn.on) .act-bar { bottom: 16px; right: 48%; }
 }
 @media (max-width: 700px) {
   .view-table.playing .side-info { top: 54px; }
