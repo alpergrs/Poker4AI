@@ -65,7 +65,6 @@ interface SeatView {
   character?: Character | ModelCharacter;
   label: HTMLDivElement;
   /** seats nearest the camera show their plate below the character so it does not cover the felt */
-  front: boolean;
   el: { bot: HTMLElement; botDot: HTMLElement; owner: HTMLElement; ownerDot: HTMLElement; stack: HTMLElement; badges: HTMLElement; action: HTMLElement; timer: HTMLElement; cards: HTMLElement };
   betLabel: HTMLDivElement;
   cards: THREE.Mesh[];
@@ -358,14 +357,13 @@ export class TableView {
       <div class="sl-pill"><span class="sl-pname">Empty seat</span><span class="sl-pstack"></span><span class="sl-pact"></span></div>`;
     // the Play screen shows the one-line pill instead of the three-line plate (see style.css)
     label.prepend(label.querySelector('.sl-pill')!);
-    const front = Math.sin(angle) > 0.5;
     this.labels.appendChild(label);
     const q = (c: string) => label.querySelector(c) as HTMLElement;
     const betLabel = document.createElement('div');
     betLabel.className = 'bet-label hidden';
     this.labels.appendChild(betLabel);
     return {
-      seat, angle, charPos, cardPos, betPos, btnPos, chair, label, betLabel, front,
+      seat, angle, charPos, cardPos, betPos, btnPos, chair, label, betLabel,
       el: { bot: q('.sl-botname'), botDot: q('.bot-dot'), owner: q('.sl-ownername'), ownerDot: q('.owner-dot'), stack: q('.sl-stack'), badges: q('.sl-badges'), action: q('.sl-action'), timer: q('.sl-timer > div'), cards: q('.sl-cards') },
       cards: [], bet: 0, inHand: false, folded: false, turnStart: 0, turnDeadline: 0, actionUntil: 0, plateH: 93, compactH: 54, hideableH: 39,
     };
@@ -1043,6 +1041,13 @@ export class TableView {
   togglePov() {
     this.povWanted = !this.povWanted;
     localStorage.setItem('p4ai.pov', this.povWanted ? '1' : '0');
+    // out of your seat: the table view looks over your shoulder, you a little right of the middle
+    if (!this.povWanted && this.povSeat && this.povMix > 0) {
+      const p = this.povSeat.charPos;
+      const az = Math.atan2(p.x, p.z) - 0.35;
+      this.orbitTarget.set(Math.sin(az) * 0.55, 0.45, Math.cos(az) * 0.55);
+      this.orbitPos.set(Math.sin(az) * 6.3, 4.2, Math.cos(az) * 6.3).add(this.orbitTarget);
+    }
     this.updatePov(0);
   }
 
@@ -1460,10 +1465,15 @@ export class TableView {
     const wall = Date.now();
     const head = new THREE.Vector3();
     const narrow = w < 700;
+    // which way the camera looks from, across the floor: seats on that side are the near ones
+    const camX = this.camera.position.x - this.controls.target.x, camZ = this.camera.position.z - this.controls.target.z;
+    const camLen = Math.hypot(camX, camZ) || 1;
     for (const sv of this.seats) {
-      // on phones the side seats also go below, otherwise their plates collide with the back seats
-      // (from your own seat every plate goes above its head)
-      const below = this.povMix < 0.5 && (sv.front || (narrow && Math.abs(Math.sin(sv.angle)) < 0.5));
+      // the nearest seats' plates go below them, as their heads cover the table; on phones the side
+      // seats too, otherwise their plates collide with the far seats. Turning the view changes
+      // which seats those are. From your own seat every plate goes above its head.
+      const near = (Math.cos(sv.angle) * camX + Math.sin(sv.angle) * camZ) / camLen;
+      const below = this.povMix < 0.5 && (near > 0.8 || (narrow && Math.abs(near) < 0.5));
       sv.label.classList.toggle('below', below);
       if (below) {
         head.copy(sv.charPos).multiplyScalar(1.08).setY(0.02);
