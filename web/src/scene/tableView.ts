@@ -94,6 +94,7 @@ export class TableView {
   private seats: SeatView[] = [];
   private labels: HTMLDivElement;
   private potLabel: HTMLDivElement;
+  private readonly tmpPot = new THREE.Vector3();
   /** the last move at the table, big on the right: "BluffGPT / RAISE 120" */
   private lastAction: HTMLDivElement;
   /** everybody's shown cards from the last showdown, under the last move; kept until your next move or SHOWDOWN_MS */
@@ -1495,12 +1496,14 @@ export class TableView {
     // which way the camera looks from, across the floor: seats on that side are the near ones
     const camX = this.camera.position.x - this.controls.target.x, camZ = this.camera.position.z - this.controls.target.z;
     const camLen = Math.hypot(camX, camZ) || 1;
+    // the Play screen on a computer: every plate above its head (Alper's choice)
+    const playing = !narrow && !!this.container.closest('.view-table')?.classList.contains('playing');
     for (const sv of this.seats) {
       // the nearest seats' plates go below them, as their heads cover the table; on phones the side
       // seats too, otherwise their plates collide with the far seats. Turning the view changes
       // which seats those are. From your own seat every plate goes above its head.
       const near = (Math.cos(sv.angle) * camX + Math.sin(sv.angle) * camZ) / camLen;
-      const below = this.povMix < 0.5 && (near > 0.8 || (narrow && Math.abs(near) < 0.5));
+      const below = this.povMix < 0.5 && !playing && (near > 0.8 || (narrow && Math.abs(near) < 0.5));
       sv.label.classList.toggle('below', below);
       if (below) {
         head.copy(sv.charPos).multiplyScalar(1.08).setY(0.02);
@@ -1538,7 +1541,10 @@ export class TableView {
     if (this.potAmount > 0) {
       this.potLabel.textContent = 'Pot ' + fmt(this.potAmount);
       this.potLabel.classList.remove('hidden');
-      this.project(POT_POS.clone().setY(TABLE_Y), this.potLabel, w, h);
+      // the Play screen on a computer: on the felt between the board and the camera, not above
+      // the chips, where it covers the board
+      this.potLabel.classList.toggle('front', playing);
+      this.project(playing ? this.tmpPot.set((camX / camLen) * 0.85, TABLE_Y, (camZ / camLen) * 0.85) : POT_POS.clone().setY(TABLE_Y), this.potLabel, w, h);
     } else this.potLabel.classList.add('hidden');
 
     this.renderer.render(this.scene, this.camera);
