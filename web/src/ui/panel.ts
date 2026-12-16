@@ -144,13 +144,22 @@ export class Panel {
       case 'showdown':
         for (const r of ev.reveals) this.add(`${this.name(r.seat)} shows ${r.cards.map(cardHtml).join(' ')} · ${r.handName}`);
         break;
-      case 'hand_end':
+      case 'hand_end': {
+        // one player took every pot: one line with the total
+        const only = ev.pots[0]?.winners.length === 1 ? ev.pots[0].winners[0]!.seat : -1;
+        if (ev.pots.length > 1 && only >= 0 && ev.pots.every((p) => p.winners.length === 1 && p.winners[0]!.seat === only)) {
+          const total = ev.pots.reduce((a, p) => a + p.amount, 0);
+          const handName = ev.pots.find((p) => p.handName)?.handName;
+          this.add(`Pot ${fmt(total)} → ${this.name(only)} ${fmt(total)}${handName ? ' · ' + handName : ''}`, 'win');
+          break;
+        }
         ev.pots.forEach((p, i) => {
           const potName = ev.pots.length > 1 ? (i === 0 ? 'Main pot' : `Side pot ${i}`) : 'Pot';
           const split = p.winners.length > 1 ? ' (split)' : '';
           this.add(`${potName} ${fmt(p.amount)}${split} → ${p.winners.map((w) => `${this.name(w.seat)} ${fmt(w.amount)}`).join(', ')}${p.handName ? ' · ' + p.handName : ''}`, 'win');
         });
         break;
+      }
       case 'rebuy':
         this.add(`${this.name(ev.seat)} rebuys for ${fmt(ev.stack)}`, 'sys');
         break;

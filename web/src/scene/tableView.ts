@@ -972,8 +972,11 @@ export class TableView {
     await new Promise((r) => setTimeout(r, 400));
     this.setPot(0);
     const moves: Promise<void>[] = [];
+    // what each winner takes from all the pots together
+    const won = new Map<number, number>();
     for (const pot of ev.pots) {
       for (const w of pot.winners) {
+        won.set(w.seat, (won.get(w.seat) ?? 0) + w.amount);
         const sv = this.seats[w.seat];
         const pile = makeChipPile(w.amount);
         pile.position.copy(POT_POS);
@@ -984,12 +987,17 @@ export class TableView {
           pile.position.lerpVectors(POT_POS, target, k);
           pile.position.y += Math.sin(k * Math.PI) * 0.3;
         }, { ease: easeInOutCubic }));
-        sv.label.classList.add('winner');
-        sv.character?.react('win', 2.8);
-        this.flash(sv, `WINS ${fmt(w.amount)}`, 'win', 3);
-        this.showLast(sv, `WINS ${fmt(w.amount)}`, 'win');
       }
     }
+    for (const [seat, amount] of won) {
+      const sv = this.seats[seat];
+      sv.label.classList.add('winner');
+      sv.character?.react('win', 2.8);
+      this.flash(sv, `WINS ${fmt(amount)}`, 'win', 3);
+    }
+    // the big text: whoever took the most
+    const top = [...won].sort((a, b) => b[1] - a[1])[0];
+    if (top) this.showLast(this.seats[top[0]], `WINS ${fmt(top[1])}`, 'win');
     // you lost chips in this hand: the big text is about you, not about whoever won
     const me = this.mySeat();
     const start = me?.info?.human ? this.startStacks.get(me.seat) : undefined;
