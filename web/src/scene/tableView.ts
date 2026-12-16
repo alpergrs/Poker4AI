@@ -1544,7 +1544,7 @@ export class TableView {
       // the Play screen on a computer: on the felt between the board and the camera, not above
       // the chips, where it covers the board
       this.potLabel.classList.toggle('front', playing);
-      this.project(playing ? this.tmpPot.set((camX / camLen) * 0.85, TABLE_Y, (camZ / camLen) * 0.85) : POT_POS.clone().setY(TABLE_Y), this.potLabel, w, h);
+      this.project(playing ? this.tmpPot.set((camX / camLen) * 1.25, TABLE_Y, (camZ / camLen) * 1.25) : POT_POS.clone().setY(TABLE_Y), this.potLabel, w, h);
     } else this.potLabel.classList.add('hidden');
 
     this.renderer.render(this.scene, this.camera);
