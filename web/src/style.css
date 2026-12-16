@@ -495,6 +495,12 @@ main { flex: 1; min-height: 0; position: relative; }
 .view-table.playing .side-info { top: max(30%, 250px); }
 /* with the Play card folded to one line there is room higher up */
 @media (min-width: 701px) { .view-table.playing:has(.play-card.mini) .side-info { top: 120px; } }
+/* computers, Play screen: your cards and the board bottom right (left of the 340px side panel),
+   the action bar right above them */
+@media (min-width: 701px) {
+  .view-table.playing .owner-hud { left: auto; right: calc(340px + 16px); transform: none; }
+  .view-table.playing .act-bar { bottom: 246px; }
+}
 @media (max-width: 700px) {
   .view-table.playing .side-info { top: 54px; }
 }
