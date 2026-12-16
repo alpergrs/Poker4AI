@@ -18,6 +18,10 @@ export interface PlayState {
   turn: MyTurn | null;
   /** you are the only person at your table and the next hand waits for you */
   next?: boolean;
+  /** you were the first person at your table: you choose its bots */
+  host?: boolean;
+  /** superfast on or off; null when you are not alone at your table */
+  fast?: boolean | null;
   history: { at: number; delta: number; kind: string; handId: number | null; detail: string }[];
   rules: { buyIn: number; turnMs: number; refillCooldownMs: number; dailyPairCap: number; k: number; startElo: number; sitOutAfter: number };
 }
@@ -248,6 +252,8 @@ export class PlayView {
     } else if (s.seat) {
       where = `At <b>${esc(s.seat.tableName)}</b>, seat ${s.seat.seat + 1}`;
       action = `<button class="pc-btn pc-leave" title="You stand up when this hand is over; your chips are kept">Stand up</button>`;
+      // alone at the table: the house bots can answer at once
+      if (s.fast != null) action += `<button class="pc-btn pc-fast${s.fast ? ' on' : ''}" title="${s.fast ? 'Superfast is on: the bots play at once. Tap to turn it off' : 'The bots play at once instead of thinking a second or two'}">Superfast${s.fast ? ' on' : ''}</button>`;
       // waiting for house bots to fill the table: start without waiting
       if (s.houseInMs != null) {
         where += ` · house bots sit down in ${Math.ceil(s.houseInMs / 1000)}s`;
@@ -298,6 +304,7 @@ export class PlayView {
     c.querySelector('.pc-leave')?.addEventListener('click', () => void this.post('api/play/leave'));
     c.querySelector('.pc-refill-now')?.addEventListener('click', () => void this.post('api/play/refill'));
     c.querySelector('.pc-start')?.addEventListener('click', () => void this.post('api/play/start'));
+    c.querySelector('.pc-fast')?.addEventListener('click', () => void this.post('api/play/fast', { on: !s.fast }));
     c.querySelector('.pc-char')?.addEventListener('click', () => this.hooks.pickCharacter(p.botId));
   }
 
@@ -399,6 +406,12 @@ export class PlayView {
     for (let i = x.length - 1; i >= 0; i--) x[i] = Math.min(x[i]!, i === x.length - 1 ? W - w[i]! : x[i + 1]! - gap - w[i]!);
     if (x[0]! < 0 && !tight) return this.layoutMarks(true);
     btns.forEach((b, i) => (b.style.left = `${Math.max(0, x[i]!)}px`));
+  }
+
+  /** the host removes a house bot (after this hand) or seats one in an empty chair */
+  async hostAct(kind: 'add' | 'remove', seat: number) {
+    if (this.busy) return;
+    await this.post(kind === 'add' ? 'api/play/bot-add' : 'api/play/bot-remove', { seat });
   }
 
   private async nextHand() {

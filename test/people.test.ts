@@ -195,6 +195,53 @@ describe('people tables', () => {
     pd.ws.close();
   });
 
+  it('lets the first person choose the house bots, and turn on superfast while alone', async () => {
+    const e = await person('Emre');
+    await e.state();
+    const pe = page(e, true);
+    await pe.open;
+    await e.call('/api/play/sit', {});
+    const t = app.lobby.tables.get('p1')!;
+    const house = () => t.snapshot().seats.filter((x) => !x.human);
+    await until(() => house().length >= 2);
+    const st = await e.state();
+    expect(st.host).toBe(true);
+    expect(st.fast).toBe(false);
+    expect((await e.call('/api/play/fast', { on: true })).data.fast).toBe(true);
+    expect(t.fast).toBe(true);
+
+    // one bot is sent away: it stands up after the hand and nobody comes instead
+    const n = house().length;
+    const gone = house()[0]!;
+    expect((await e.call('/api/play/bot-remove', { seat: gone.seat })).status).toBe(200);
+    await until(() => !t.snapshot().seats.some((x) => x.botId === gone.botId));
+    await new Promise((r) => setTimeout(r, 600));
+    expect(house().length).toBe(n - 1);
+
+    // a bot sits in the chosen empty chair at once
+    const free = [0, 1, 2, 3, 4, 5].find((i) => !t.snapshot().seats.some((x) => x.seat === i))!;
+    expect((await e.call('/api/play/bot-add', { seat: free })).status).toBe(200);
+    expect(t.snapshot().seats.some((x) => x.seat === free && !x.human)).toBe(true);
+    expect((await e.call('/api/play/bot-add', { seat: free })).status).toBe(400);
+    await new Promise((r) => setTimeout(r, 600));
+    expect(t.snapshot().seats.some((x) => x.seat === free && !x.human)).toBe(true);
+    expect(house().length).toBe(n);
+
+    // a second person: not the host, and superfast stops while they are here
+    const f = await person('Fikret');
+    await f.state();
+    expect((await f.call('/api/play/sit', {})).data.seat.tableId).toBe('p1');
+    expect((await f.state()).host).toBe(false);
+    expect((await f.call('/api/play/bot-remove', { seat: house()[0]!.seat })).status).toBe(403);
+    expect((await e.state()).fast).toBeNull();
+    expect(t.fast).toBe(false);
+
+    await e.call('/api/play/leave', {});
+    await f.call('/api/play/leave', {});
+    await until(() => !t.snapshot().seats.some((x) => x.human), 30000);
+    pe.ws.close();
+  });
+
   it('seats people with house bots, takes their moves, keeps their chips, sits out the idle', async () => {
     const [a, b, c] = await Promise.all(['Ayla', 'Bora', 'Cem'].map(person));
     const pa = page(a, true);

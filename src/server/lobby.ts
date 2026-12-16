@@ -201,7 +201,7 @@ export class Lobby {
     return n;
   }
 
-  join(b: BotRow, tableId?: string): { table: Table; seat: number } | { error: string } {
+  join(b: BotRow, tableId?: string, want?: number): { table: Table; seat: number } | { error: string } {
     const id = this.identity(b);
     const admin = !!this.db.userById(b.user_id)?.is_admin || b.user_id === this.houseUserId;
     const lim = this.cfg.maxBotsPerOwnerPerTable;
@@ -235,7 +235,7 @@ export class Lobby {
         table = this.createTable('bots');
       }
     }
-    return this.seat(b, table);
+    return this.seat(b, table, undefined, want);
   }
 
   /** a person sits down at a people table with their own chips */
@@ -244,11 +244,11 @@ export class Lobby {
     return this.seat(b, table, chips);
   }
 
-  private seat(b: BotRow, table: Table, stack?: number): { table: Table; seat: number } | { error: string } {
+  private seat(b: BotRow, table: Table, stack?: number, want?: number): { table: Table; seat: number } | { error: string } {
     const id = this.identity(b);
     this.botTable.set(b.id, table.id);
     this.seated.get(table.id)!.add(b.id);
-    const seat = table.join(id, stack);
+    const seat = table.join(id, stack, want);
     if (seat < 0) {
       this.botTable.delete(b.id);
       this.seated.get(table.id)!.delete(b.id);

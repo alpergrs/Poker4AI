@@ -73,6 +73,8 @@ interface Seat {
   /** turns in a row that ran out */
   timeouts: number;
   leaveReason?: string;
+  /** when this seat was taken (the first person at a people table is its host) */
+  joinedAt: number;
 }
 
 interface Turn {
@@ -172,8 +174,8 @@ export class Table {
     return all;
   }
 
-  /** Seat a bot, or reconnect it to its seat. Returns the seat or -1 if full. */
-  join(id: BotIdentity, stack = this.cfg.buyIn): number {
+  /** Seat a bot (in `want` if that seat is free), or reconnect it to its seat. Returns the seat or -1 if full. */
+  join(id: BotIdentity, stack = this.cfg.buyIn, want?: number): number {
     const existing = this.seatOf(id.botId);
     if (existing >= 0) {
       const s = this.seats[existing]!;
@@ -188,9 +190,9 @@ export class Table {
       this.maybeStart();
       return existing;
     }
-    const seat = this.seatOrder(id).find((i) => !this.seats[i]) ?? -1;
+    const seat = want !== undefined && want >= 0 && want < this.seats.length && !this.seats[want] ? want : this.seatOrder(id).find((i) => !this.seats[i]) ?? -1;
     if (seat < 0) return -1;
-    this.seats[seat] = { id, stack, connected: true, leaving: false, timeouts: 0 };
+    this.seats[seat] = { id, stack, connected: true, leaving: false, timeouts: 0, joinedAt: Date.now() };
     this.hooks.publish({ type: 'seat_update', seat: this.seatInfo(seat) });
     this.hooks.seatChanged?.();
     this.maybeStart();
@@ -293,6 +295,26 @@ export class Table {
   /** the next hand is waiting for this person */
   waitsFor(botId: string) { return !!this.nextWait && this.nextWait === botId && this.lonePerson()?.id.botId === botId; }
   private waiting() { return !!this.nextWait && this.lonePerson()?.id.botId === this.nextWait; }
+  /** people tables: the first person to sit down who is still here; they choose the house bots */
+  hostBotId(): string | undefined {
+    if (this.room !== 'people') return undefined;
+    let first: Seat | undefined;
+    for (const s of this.seats) if (s?.id.human && !s.leaving && (!first || s.joinedAt < first.joinedAt)) first = s;
+    return first?.id.botId;
+  }
+
+  /** Superfast: the house bots answer at once. Only while the person who asked is alone here. */
+  private fastBy: string | null = null;
+  setFast(botId: string, on: boolean) {
+    if (on) this.fastBy = botId;
+    else if (this.fastBy === botId) this.fastBy = null;
+  }
+  get fast() { return !!this.fastBy && this.lonePerson()?.id.botId === this.fastBy; }
+  /** for that person: superfast on or off, or null when they are not alone here */
+  fastFor(botId: string): boolean | null {
+    return this.lonePerson()?.id.botId === botId ? this.fastBy === botId : null;
+  }
+
   /** the person asks for the next hand */
   next(botId: string) {
     if (this.nextWait !== botId) return;

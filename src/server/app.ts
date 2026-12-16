@@ -363,6 +363,13 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
         else if (seg[2] === 'leave') people.leave(u);
         else if (seg[2] === 'refill') people.refill(u);
         else if (seg[2] === 'next') people.next(u);
+        else if (seg[2] === 'fast') people.fast(u, !!body.on);
+        else if (seg[2] === 'bot-remove' || seg[2] === 'bot-add') {
+          const t = people.hostTable(u);
+          const seat = Number(body.seat);
+          const ok = seg[2] === 'bot-remove' ? house.remove(t, seat) : house.add(t, seat);
+          if (!ok) throw new PlayError(400, 'bad_seat', seg[2] === 'bot-remove' ? 'there is no house bot in that seat' : 'that seat is not empty');
+        }
         else if (seg[2] === 'start') {
           const t = people.state(u).seat?.tableId;
           if (t) house.startNow(t);

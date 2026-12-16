@@ -97,6 +97,9 @@ async function startLive() {
     changed() {
       const key = JSON.stringify(play.state?.player && [play.state.player.botId, play.state.player.characterId, play.state.player.variant]);
       if (key !== playerKey) { playerKey = key; picker.setBots(pickerBots(), pickFor); }
+      // the first person at a people table chooses its bots, on the seat plates
+      const s = play.state;
+      table.setHost(s?.host && s.seat && s.seat.tableId === live.tableId ? (kind, seat) => void play.hostAct(kind, seat) : undefined);
     },
   });
   let playerKey = '';

@@ -422,6 +422,7 @@ main { flex: 1; min-height: 0; position: relative; }
 .pc-mini-elo small { font-size: 9.5px; letter-spacing: 1px; color: var(--muted); font-weight: 800; }
 .pc-mini-t { color: var(--muted); font-size: 12px; font-weight: 700; }
 .pc-mini .pc-btn { padding: 5px 11px; }
+.pc-btn.pc-fast.on { border-color: var(--gold); color: var(--gold); }
 .pc-mini .pc-toggle { margin-left: auto; }
 .play-card.mini .pc-note { margin-top: 6px; }
 
@@ -505,6 +506,15 @@ main { flex: 1; min-height: 0; position: relative; }
 .view-table.playing .seat-label.winner .sl-pill { border-color: var(--green); }
 .view-table.playing .seat-label.mine { display: none; }
 .sl-pname { overflow: hidden; text-overflow: ellipsis; }
+/* the host of a people table: ✕ on a bot's plate, + Bot on an empty seat */
+.sl-kick, .sl-add { display: none; pointer-events: auto; cursor: pointer; font-weight: 800; }
+.sl-kick { width: 20px; height: 20px; margin-right: -5px; border-radius: 50%; border: none; background: rgba(229, 72, 77, 0.22); color: #ffb3b5; font-size: 11px; align-items: center; justify-content: center; padding: 0; }
+.sl-add { border: none; background: none; color: var(--gold); font-size: inherit; padding: 0; }
+.labels.hosting .seat-label:not(.empty):not(.human) .sl-kick { display: inline-flex; }
+.labels.hosting .seat-label.empty .sl-add { display: inline; }
+.labels.hosting .seat-label.empty .sl-pname { display: none; }
+.labels.hosting .seat-label.empty { opacity: 1; }
+.view-table.playing .labels.hosting .seat-label.empty .sl-pill { pointer-events: auto; border-style: dashed; border-color: var(--gold); }
 .sl-pstack { color: var(--gold); font-weight: 800; font-variant-numeric: tabular-nums; }
 .sl-pact { display: none; font-weight: 800; }
 .seat-label.acting .sl-pstack { display: none; }

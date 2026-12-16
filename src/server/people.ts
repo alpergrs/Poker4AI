@@ -97,6 +97,8 @@ export class People {
       refillInMs,
       turn: turn ? this.turnEvent(turn) : null,
       next: !!t && t.waitsFor(b.id),
+      host: !!t && t.hostBotId() === b.id,
+      fast: t ? t.fastFor(b.id) : null,
       history: this.db.eloEvents(u.id, 15).map((e) => ({ at: e.at, delta: e.delta, kind: e.kind, handId: e.hand_id, detail: e.detail })),
       rules: {
         buyIn: this.buyIn, turnMs: this.cfg.people.table.turnMs, refillCooldownMs: this.cfg.people.refillCooldownMs,
@@ -166,6 +168,22 @@ export class People {
     if (err && err.type === 'error') throw new PlayError(400, err.code, err.message);
     const ok = got.find((m) => m.type === 'move_ok');
     return ok && ok.type === 'move_ok' ? { action: ok.action, amount: ok.amount } : { action, amount };
+  }
+
+  /** Superfast on or off: house bots answer at once, while this person is alone at the table */
+  fast(u: UserRow, on: boolean) {
+    const { b } = this.ensure(u);
+    const t = this.lobby.tableOf(b.id);
+    if (!t || t.fastFor(b.id) === null) throw new PlayError(400, 'not_alone', 'superfast works only while you are the only person at your table');
+    t.setFast(b.id, on);
+  }
+
+  /** the table where this person is the host (the first person to sit down there) */
+  hostTable(u: UserRow) {
+    const { b } = this.ensure(u);
+    const t = this.lobby.tableOf(b.id);
+    if (!t || t.hostBotId() !== b.id) throw new PlayError(403, 'not_host', 'only the first person at the table can choose the bots');
+    return t;
   }
 
   /** the only person at the table asks for the next hand */

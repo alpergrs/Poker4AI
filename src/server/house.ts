@@ -11,6 +11,7 @@ import { simpleDecide } from '../../shared/strategy';
 import type { Config } from './config';
 import type { BotRow, Db } from './db';
 import type { Conn, Lobby } from './lobby';
+import type { Table } from '../engine/table';
 
 export const HOUSE_EMAIL = 'house@poker4ai.invalid';
 
@@ -22,6 +23,8 @@ export class House {
   private conns = new Map<string, Conn>();
   /** tableId -> since when it has been waiting for house bots */
   private waiting = new Map<string, number>();
+  /** people tables: tableId -> how many house bots its host chose (instead of filling up) */
+  private chosen = new Map<string, number>();
   private timers = new Set<NodeJS.Timeout>();
   private tick: NodeJS.Timeout | undefined;
   private listener = () => this.check();
@@ -89,6 +92,35 @@ export class House {
     return true;
   }
 
+  private houseCount(t: Table) {
+    return t.snapshot().seats.filter((s) => s.ownerId === this.userId && !t.isLeaving(s.botId)).length;
+  }
+
+  /** the host of a people table sends this house bot away (after the current hand); no other comes instead */
+  remove(t: Table, seat: number) {
+    const s = t.snapshot().seats.find((x) => x.seat === seat);
+    if (!s || s.ownerId !== this.userId) return false;
+    // the count first: leaving can report a seat change, and with it run check()
+    this.chosen.set(t.id, this.houseCount(t) - 1);
+    this.lobby.leave(s.botId, 'removed');
+    this.waiting.delete(t.id);
+    this.check();
+    return true;
+  }
+
+  /** the host of a people table seats a house bot in this empty chair, now */
+  add(t: Table, seat: number) {
+    if (t.snapshot().seats.some((x) => x.seat === seat)) return false;
+    const b = this.idleBot(new Set(t.snapshot().seats.map((s) => s.characterId)));
+    // the count first: sitting down runs check(), which would send the extra bot away again
+    this.chosen.set(t.id, this.houseCount(t) + 1);
+    this.sit(b, t.id, seat);
+    this.chosen.set(t.id, this.houseCount(t));
+    this.waiting.delete(t.id);
+    this.check();
+    return true;
+  }
+
   /** run every few seconds: add house bots to tables that waited long enough, remove the ones no longer needed */
   private checking = false;
   check() {
@@ -101,9 +133,12 @@ export class House {
     const now = Date.now();
     for (const t of this.lobby.tables.values()) {
       const seats = t.snapshot().seats;
-      const house = seats.filter((s) => s.ownerId === this.userId);
+      // a house bot that stands up after this hand no longer counts
+      const house = seats.filter((s) => s.ownerId === this.userId && !t.isLeaving(s.botId));
       const real = seats.filter((s) => s.ownerId !== this.userId && s.botConnected);
-      const want = real.length ? Math.max(0, this.cfg.house.fillTo - real.length) : 0;
+      let want = real.length ? Math.max(0, this.cfg.house.fillTo - real.length) : 0;
+      if (!real.length) this.chosen.delete(t.id);
+      else if (this.chosen.has(t.id)) want = this.chosen.get(t.id)!;
 
       if (house.length < want && t.freeSeats > 0) {
         const since = this.waiting.get(t.id) ?? now;
@@ -137,11 +172,11 @@ export class House {
     }
   }
 
-  private sit(b: BotRow, tableId: string) {
+  private sit(b: BotRow, tableId: string, seat?: number) {
     const conn: Conn = { send: (m) => this.onMessage(b.id, m as BotServerMsg) };
     this.lobby.attachBot(b.id, conn);
     this.conns.set(b.id, conn);
-    const r = this.lobby.join(b, tableId);
+    const r = this.lobby.join(b, tableId, seat);
     if ('error' in r) this.stand(b.id);
   }
 
@@ -161,7 +196,8 @@ export class House {
     if (m.type === 'left') return this.later(0, () => this.stand(botId));
     if (m.type !== 'your_turn') return;
     // think for a moment, like a bot on the network would; never close to the deadline
-    const think = Math.min(800 + Math.random() * 1700, this.cfg.table.turnMs / 2);
+    // (superfast: at once)
+    const think = this.lobby.tableOf(botId)?.fast ? 0 : Math.min(800 + Math.random() * 1700, this.cfg.table.turnMs / 2);
     this.later(think, () => {
       const b = this.db.bot(botId);
       const t = this.lobby.tableOf(botId);

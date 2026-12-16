@@ -354,9 +354,12 @@ export class TableView {
       <div class="sl-cards"></div>
       <div class="sl-badges"></div>
       <div class="sl-timer"><div></div></div>
-      <div class="sl-pill"><span class="sl-pname">Empty seat</span><span class="sl-pstack"></span><span class="sl-pact"></span></div>`;
+      <div class="sl-pill"><span class="sl-pname">Empty seat</span><span class="sl-pstack"></span><span class="sl-pact"></span><button class="sl-kick" title="Send this bot away after this hand" aria-label="Remove this bot">✕</button><button class="sl-add" title="Seat a house bot here">+ Bot</button></div>`;
     // the Play screen shows the one-line pill instead of the three-line plate (see style.css)
     label.prepend(label.querySelector('.sl-pill')!);
+    // the host of a people table removes and adds house bots here (see setHost)
+    label.querySelector('.sl-kick')!.addEventListener('click', () => this.hostAct?.('remove', seat));
+    label.querySelector('.sl-add')!.addEventListener('click', () => this.hostAct?.('add', seat));
     this.labels.appendChild(label);
     const q = (c: string) => label.querySelector(c) as HTMLElement;
     const betLabel = document.createElement('div');
@@ -1034,6 +1037,13 @@ export class TableView {
   /** called when the POV button should appear or change: (has a seat here, showing POV) */
   onPovChange?: (available: boolean, on: boolean) => void;
   private povShown = '';
+
+  /** the host of a people table: a ✕ on each bot's plate and + Bot on each empty seat */
+  private hostAct?: (kind: 'add' | 'remove', seat: number) => void;
+  setHost(act: ((kind: 'add' | 'remove', seat: number) => void) | undefined) {
+    this.hostAct = act;
+    this.labels.classList.toggle('hosting', !!act);
+  }
 
   /** the signed-in person, so the view knows which seat is theirs */
   setViewer(userId: string) { this.viewerId = userId; }
