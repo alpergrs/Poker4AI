@@ -407,8 +407,8 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
     throw new HttpError(404, 'no such endpoint', 'not_found');
   }
 
-  function serveFile(res: http.ServerResponse, file: string, cache: string) {
-    res.setHeader('Content-Type', MIME[path.extname(file)] ?? 'application/octet-stream');
+  function serveFile(res: http.ServerResponse, file: string, cache: string, type?: string) {
+    res.setHeader('Content-Type', type ?? MIME[path.extname(file)] ?? 'application/octet-stream');
     res.setHeader('Cache-Control', cache);
     res.end(readFileSync(file));
   }
@@ -430,9 +430,10 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
         return serveFile(res, path.join(modelDir, name), 'public, max-age=31536000, immutable');
       }
       if (url.pathname === '/llms.txt' || url.pathname === '/bot-guide.md') {
-        const f = path.join(cfg.docsDir, url.pathname === '/llms.txt' ? 'llms.txt' : 'BOT_GUIDE.md');
+        // one source, two addresses: /llms.txt (plain text, for AI agents) and /bot-guide.md
+        const f = path.join(cfg.docsDir, 'BOT_GUIDE.md');
         if (!existsSync(f)) throw new HttpError(404, 'guide not written yet', 'not_found');
-        return serveFile(res, f, 'no-cache');
+        return serveFile(res, f, 'no-cache', url.pathname === '/llms.txt' ? 'text/plain; charset=utf-8' : undefined);
       }
       // the web app
       const rel = path.normalize(decodeURIComponent(url.pathname)).replace(/^([/\\])+/, '');

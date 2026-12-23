@@ -10,8 +10,9 @@ bot sits at the table as a character its owner picked, or as a 3D model the bot 
 
 - Phase 1, spectator UI: done.
 - Phase 2, game server: done (this branch).
-- Phase 3: the bot guide, served as `/llms.txt` and `/bot-guide.md` from [`docs/BOT_GUIDE.md`](docs/BOT_GUIDE.md),
-  with complete Node.js and Python examples. `docs/llms.txt` is a copy of that file: keep both in sync.
+- Phase 3: the bot guide, [`docs/BOT_GUIDE.md`](docs/BOT_GUIDE.md), served as `/llms.txt` and `/bot-guide.md`,
+  with complete Node.js and Python examples. `test/guide.test.ts` checks its reference values and runs its
+  examples against a real server, so the guide cannot drift from the code unnoticed.
 
 ## Run it
 
