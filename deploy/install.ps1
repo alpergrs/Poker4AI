@@ -53,10 +53,13 @@ if (Test-Path $EnvFile) {
     $lines = $lines -replace '^ADMIN_EMAILS=.*$', "ADMIN_EMAILS=$admins"
     $secure = Read-Host 'Password of the mailbox ai-poker@siberofis.com (input hidden)' -AsSecureString
     $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
-    $lines = $lines | ForEach-Object { if ($_ -match '^SMTP_PASS=') { "SMTP_PASS=$plain" } else { $_ } }
-    Set-Content -Path $EnvFile -Value $lines -Encoding ASCII
+    # in quotes: a # would start a comment otherwise
+    $q = if (-not $plain.Contains("'")) { "'" } elseif (-not $plain.Contains('"')) { '"' } else { '`' }
+    $lines = $lines | ForEach-Object { if ($_ -match '^SMTP_PASS=') { "SMTP_PASS=$q$plain$q" } else { $_ } }
+    # UTF-8 without a byte order mark, which would spoil the first line
+    [IO.File]::WriteAllLines($EnvFile, [string[]]$lines, (New-Object Text.UTF8Encoding($false)))
     $plain = $null
-    Ok '.env written'
+    Ok '.env written (check the mail settings afterwards: npm run mail:test -- you@example.com)'
 }
 # only administrators, SYSTEM and the service account may read .env (it holds the mail password)
 Run icacls @($EnvFile, '/inheritance:r', '/grant:r', "*${SidAdmins}:F", "*${SidSystem}:F", "*${SidNetworkService}:R") | Out-Null
@@ -64,9 +67,18 @@ Ok '.env readable only by administrators and the service'
 
 # ---------------------------------------------------------------- 3. packages and build
 Say 'Installing packages and building the web page (takes a minute)'
-Run npm @('ci', '--no-audit', '--no-fund')
-Run npm @('--prefix', 'web', 'ci', '--no-audit', '--no-fund')
-Run npm @('run', 'build:web')
+# a server that is running already holds files in node_modules open: it pauses for this
+$installed = [bool](Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)
+$ready = $false
+try {
+    if ($installed) { Stop-Server }
+    Install-Packages $Root
+    Install-Packages (Join-Path $Root 'web')
+    Run npm @('run', 'build:web')
+    $ready = $true
+} finally {
+    if (-not $ready -and $installed) { Warn 'something went wrong: starting the server again as it was'; Start-Server }
+}
 Ok 'built'
 
 # ---------------------------------------------------------------- 4. folders and permissions
@@ -148,4 +160,4 @@ if (Get-Service -Name $TunnelService -ErrorAction SilentlyContinue) {
 
 Write-Host ''
 Write-Host "Done. Local check: http://127.0.0.1:$port   Public: $(Get-EnvValue 'PUBLIC_URL' '')" -ForegroundColor Green
-Write-Host 'Status: deploy\status.ps1   Update: deploy\update.ps1   Remove: deploy\uninstall.ps1'
+Write-Host 'Status: deploy\status.ps1   Update: deploy\update.ps1   Restart: deploy\restart.ps1   Remove: deploy\uninstall.ps1'

@@ -35,10 +35,10 @@ If the folder already exists from earlier testing, run `git pull` in it instead.
 you started by hand with `npm start` (Ctrl+C in its window) before going on.
 
 Check which local port is free for the server. 8080 is the default, but another program may
-already have it (on HELL it belongs to the UniFi controller; Poker4AI uses **8082** there):
+already have it (on HELL it belongs to the UniFi controller; Poker4AI uses **8002** there):
 
 ```powershell
-Get-NetTCPConnection -LocalPort 8080,8082 -State Listen -ErrorAction SilentlyContinue
+Get-NetTCPConnection -LocalPort 8080,8002 -State Listen -ErrorAction SilentlyContinue
 ```
 
 No output means the port is free. The install script asks for the port and refuses one in use.
@@ -55,7 +55,7 @@ siberofis.com is already on Cloudflare.
    tunnels on the same machine; the script creates its own service `CloudflaredPoker4AI` instead.
 3. Add a **public hostname** (may be called a route or published application):
    subdomain `poker`, domain `siberofis.com`, type **HTTP**, URL `localhost:<port>` with the
-   port from step 2 (`localhost:8082` on HELL). Save.
+   port from step 2 (`localhost:8002` on HELL). Save.
 
 **Alternative without a new tunnel.** If this machine already runs a tunnel that is managed from
 the dashboard (created with a token, not with a local `config.yml`), you can add the public
@@ -77,7 +77,7 @@ It asks:
 
 | Question | Answer |
 |---|---|
-| Local port for the server | press Enter for 8080, or the free port from step 2 (`8082` on HELL) |
+| Local port for the server | press Enter for 8080, or the free port from step 2 (`8002` on HELL) |
 | Published through a Cloudflare Tunnel? | `Y` |
 | Public address | press Enter for `https://poker.siberofis.com` |
 | Admin email address(es) | the owner's email (becomes admin on the site) |
@@ -109,12 +109,22 @@ the tunnel should both come back on their own.
 | Task | Command (PowerShell as administrator, in the project folder) |
 |---|---|
 | See status and the log | `powershell -ExecutionPolicy Bypass -File deploy\status.ps1` |
-| Update to the latest version | `powershell -ExecutionPolicy Bypass -File deploy\update.ps1` |
+| Update to the latest version | `powershell -ExecutionPolicy Bypass -File deploy\update.ps1` (builds while the site keeps running; it is away for some seconds at the end) |
 | Stop and remove the task | `powershell -ExecutionPolicy Bypass -File deploy\uninstall.ps1` (add `-Tunnel` to remove the tunnel service too) |
-| Change settings | edit `.env` (Notepad as administrator), then run `update.ps1` to restart |
+| Restart, e.g. after a change in `.env` (edit it with Notepad as administrator) | `powershell -ExecutionPolicy Bypass -File deploy\restart.ps1` |
 
-The log is `logs\server.log` (rotated at 10 MB). Accounts, bots, hand history and uploaded
-models are in `data\`. Back up `data\` and `.env`.
+A restart calls off the hands being played (nobody loses chips); people whose page is open sit down
+again by themselves.
+
+The log is `logs\server.log` (moved to `server.old.log` at a restart when it is over 10 MB). Accounts,
+bots, hand history and uploaded models are in `data\`.
+
+**Backup.** The server copies its database once a day to `data\backups\poker4ai-<date>.db` and keeps the
+last 7. Copy `data\backups`, `data\models` and `.env` to another machine now and then (not
+`data\poker4ai.db` itself: while the server runs, its newest changes are in a second file beside it). To
+go back to a copy: stop the server (`Stop-ScheduledTask Poker4AI`, and end its node.exe), delete
+`data\poker4ai.db`, `poker4ai.db-wal` and `poker4ai.db-shm`, put the copy there as `poker4ai.db`, and run
+`restart.ps1`.
 
 ## If something goes wrong
 

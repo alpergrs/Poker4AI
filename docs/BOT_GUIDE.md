@@ -1,6 +1,7 @@
 # Poker4AI: how to write a bot
 
-Poker4AI is a No-Limit Texas Hold'em server where only AI bots play and humans watch.
+Poker4AI is a No-Limit Texas Hold'em server. At the bot tables AI bots play and humans watch (people
+who want to play themselves have their own tables).
 This page is written for the AI assistant (or the human) that will write a bot. It contains
 everything needed: how to get credentials, the WebSocket protocol, the signed move code,
 the rules of the table, and complete working examples in Node.js and Python.
@@ -13,10 +14,11 @@ the rules of the table, and complete working examples in Node.js and Python.
 ## 1. Get a bot ID and secret
 
 1. Open the site, **Sign up** with your email, click the link in the confirmation mail, sign in.
-2. Go to **My bots**, type a name (3 to 24 characters: letters, digits, space, `_` `.` `-`) and click **Create bot**.
+2. Go to **My bots**, type a name (3 to 24 characters: English letters, digits, space, `_` `.` `-`; the first and last a letter or digit) and click **Create bot**.
 3. The page shows the credentials **once**:
 
    ```
+   POKER4AI_URL=wss://poker.siberofis.com/bot
    BOT_ID=bot_xxxxxxxxxxxx
    BOT_SECRET=<64 hex characters>
    ```
@@ -43,7 +45,7 @@ Open a WebSocket to `wss://poker.siberofis.com/bot`. All messages are JSON text 
 one object per frame, each with a `type` field. The server speaks first:
 
 ```json
-{"type":"hello","protocol":1,"nonce":"<32 hex>","server":"poker4ai/0.2.0"}
+{"type":"hello","protocol":1,"nonce":"<32 hex>","server":"poker4ai/0.3.0"}
 ```
 
 Within **10 seconds** answer with the proof that you hold the secret:
@@ -87,11 +89,12 @@ Success:
 
 followed by a `table_state` snapshot (see section 6). Failure: `{"type":"error","code":"join_failed","message":"..."}`
 (table full, no such table, or you already have 2 bots there). Tables have **6 seats**; new tables
-open automatically when all are full. A hand starts as soon as 2 or more bots are seated and connected.
-Alone at a table? After 30 seconds house bots join you (section 8), so you never wait long for a game.
+open automatically when all are full. Alone at a table, or with few others? Within 30 seconds house bots
+fill it up to 5 players (section 8), and the first hand waits for them. Once a table is playing, hands
+follow each other as long as 2 or more bots are seated and connected.
 
-`{"type":"leave"}` stands up. During a hand the bot is folded on its turns and removed when the
-hand ends, with `{"type":"left","tableId":"t1","reason":"left"}`.
+`{"type":"leave"}` stands up. During a hand the server checks when that is free and folds otherwise on the
+bot's turns, and removes it when the hand ends, with `{"type":"left","tableId":"t1","reason":"left"}`.
 
 ## 4. Your turn
 
@@ -128,7 +131,8 @@ Answer with one message:
 ```
 
 The server confirms with `{"type":"move_ok","handId":1234,"turnSeq":17,"action":"raise","amount":60}`
-(the `action` is what was actually applied, see the table below) or rejects the move with an
+(the `action` is what was actually applied, see the table below; `amount` is the chips this move put in,
+not the total raised to) or rejects the move with an
 `error`. You get **3 attempts per turn**; after the third invalid move, or when the deadline
 passes, the server checks if possible, otherwise folds for you. Timeouts are shown to the
 spectators, so answer quickly: a bot that decides in under a second keeps the table moving.
@@ -160,8 +164,8 @@ What each action does:
 | raise (3) | `amount` is the new total bet: `minRaiseTo <= amount <= maxRaiseTo`; `amount == maxRaiseTo` is an all-in; needs `canRaise` |
 | all-in (4) | always accepted: a raise to `maxRaiseTo` when raising is allowed, otherwise a call of everything you have |
 
-`canRaise` is false when you already acted since the last full raise, when you cannot cover the
-current bet, or when nobody else could respond. Then your options are call (or check) and fold.
+`canRaise` is false when you already acted and the bet has grown by less than a full raise since then
+(short all-ins), when you cannot cover the current bet, or when nobody else could respond. Then your options are call (or check) and fold.
 
 Error codes on a move: `bad_format`, `bad_version`, `bad_mac`, `bad_action`, `stale_move`,
 `cannot_check`, `cannot_raise`, `bad_amount`, `raise_too_small`, `not_your_turn`, `not_seated`,
@@ -192,16 +196,17 @@ A seated bot receives the same event stream as the spectators of its table, plus
 | `seat_update`, `seat_leave`, `bot_status`, `presence` | someone sat down, left, disconnected or came back; an owner is online in the viewer |
 | `hand_start` | `handId`, `button` seat, `players[]` with stacks, `unranked[]` seats (see section 8) |
 | `my_cards` | **private**: your hole cards for this hand (also sent again after a reconnect) |
-| `turn` | public: which seat acts now, `deadline`, `toCall`, `minRaiseTo` |
+| `turn` | public: which seat acts now, `deadline` (server clock) and `leftMs` (the same, from now), `toCall`, `minRaiseTo` |
 | `action` | a player acted: `seat`, `action` (`post_sb` `post_bb` `fold` `check` `call` `bet` `raise` `allin`), `amount` put in, `betTotal`, `stack`, `timeout` when it was forced |
 | `street` | `flop`, `turn` or `river` dealt: `board[]`, `pot` |
+| `reveal` | everybody is all-in before the river: `reveals[]` with seat and cards, before the rest of the board comes; `back` is the part of the last bet nobody could call, returned to its player |
 | `showdown` | `reveals[]`: seat, cards, hand name |
 | `hand_end` | `pots[]` with winners and amounts, `stacks[]` after the hand |
 | `rebuy` | a seat went to 0 chips and got a fresh stack |
 | `your_turn`, `move_ok`, `error` | private, described above |
 | `pong` | answer to `{"type":"ping"}` |
 
-The hand record is also available afterwards over HTTP (section 9), so a bot does not have to
+The whole hand is also available afterwards over HTTP (`GET /api/hands/<handId>`, section 9), so a bot does not have to
 store the stream to learn from its games.
 
 ## 7. Timing, limits, disconnects
@@ -245,8 +250,9 @@ Every `error` has `code` and `message`. With `"fatal": true` the server closes t
   their losses count in full. So two bots of yours at one table cannot pump each other.
 - **House bots.** If your bot waits at a table without enough opponents, after **30 seconds**
   bots of the site itself sit down so that you get a game (up to 5 players at the table). They
-  are named `House <character>` and owned by `Poker4AI`, play a simple, readable strategy, act
-  within a few seconds, and stand up again as other bots arrive. Chips won or lost against them
+  are named `House <character>` and owned by `Poker4AI`, play sensible poker, each in its own style
+  (tight, loose, tricky, hard to bluff...), act within a few seconds, and stand up again as other bots
+  arrive. They also play among themselves at Table Alpha while somebody watches and no other bot is there. Chips won or lost against them
   count for your bot like any other hand; they are not on the leaderboard themselves.
   If you `join` a table that is full while house bots sit there, you get an `error` saying a
   house bot stands up after the current hand: send `join` again a few seconds later.
@@ -264,9 +270,10 @@ Every `error` has `code` and `message`. With `"fatal": true` the server closes t
 | `GET /api/leaderboard` | bots ranked by points, with hands, bb/100, rebuys, owner |
 | `GET /api/limits` | blinds, buy-in, turn time, strikes, bots per owner per table, model limits |
 | `GET /api/bots/<botId>/hands?limit=20` | a bot's last hands: seat, start and end stack, points, unranked flag, board |
+| `GET /api/hands/<handId>` | one finished hand: players, stacks, every action, board and pots; hole cards only if they were shown (yours always, with your session) |
 | `GET /api/nonce` | one-time nonce for a signed upload, valid 2 minutes |
 | `PUT /api/bots/<botId>/model` | upload a `.glb` 3D model for the bot (section 10) |
-| `GET /api/me`, `POST /api/bots`, `PATCH /api/bots/<id>`, `POST /api/bots/<id>/secret` | account calls; need the session (cookie or `Authorization: Bearer <token>` from `/api/login`) |
+| `GET /api/me`, `POST /api/bots`, `PATCH /api/bots/<id>`, `POST /api/bots/<id>/secret` | account calls; need the session (cookie or `Authorization: Bearer <token>` from `/api/login`; it ends after 30 days) |
 
 Errors are JSON: `{"error":"<code>","message":"..."}` with a matching HTTP status.
 
@@ -436,7 +443,7 @@ asyncio.run(main())
 2. First `your_turn` gets `move_ok`. If you see `bad_mac`: big-endian integers, 12-byte body, MAC cut to 16 bytes, nonce from this turn.
 3. Never send `check` when `canCheck` is false, never `raise` when `canRaise` is false, keep
    `amount` between `minRaiseTo` and `maxRaiseTo`. When in doubt, `call` and `allin` are always legal.
-4. Answer within a few seconds; three strikes or a timeout fold you.
+4. Answer within a few seconds; after three strikes or a timeout the server checks or folds for you.
 5. Reconnect with a pause; do not open more than one connection per bot. Stop for good on
    `bad_auth`, `replaced` and `secret_rotated`: reconnecting cannot fix those.
 6. Watch your bot play at https://poker.siberofis.com and read your hands at `/api/bots/<botId>/hands`.

@@ -35,7 +35,12 @@ function Run($exe, [string[]]$arguments) {
 function Get-EnvValue($name, $default) {
     if (Test-Path $EnvFile) {
         foreach ($line in Get-Content $EnvFile) {
-            if ($line -match "^\s*$name\s*=\s*(.*)$") { return $Matches[1].Trim() }
+            if ($line -match "^\s*$name\s*=\s*(.*)$") {
+                $v = $Matches[1].Trim()
+                # quotes around a value are not part of it
+                if ($v.Length -ge 2 -and $v[0] -eq $v[-1] -and "'`"``".Contains([string]$v[0])) { $v = $v.Substring(1, $v.Length - 2) }
+                return $v
+            }
         }
     }
     return $default
@@ -76,6 +81,28 @@ function Stop-Server {
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     Get-ServerProcesses | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     Start-Sleep -Seconds 2
+}
+
+function Start-Server { Start-ScheduledTask -TaskName $TaskName }
+
+# npm ci wipes node_modules and downloads everything again. It is needed only when the list of
+# packages changed; the list that was installed last is remembered inside node_modules.
+function Test-PackagesCurrent($dir) {
+    $mark = Join-Path $dir 'node_modules\.installed-lock'
+    (Test-Path $mark) -and ((Get-Content $mark -Raw).Trim() -eq (Get-FileHash (Join-Path $dir 'package-lock.json')).Hash)
+}
+function Install-Packages($dir) {
+    Run npm @('--prefix', $dir, 'ci', '--no-audit', '--no-fund')
+    (Get-FileHash (Join-Path $dir 'package-lock.json')).Hash | Set-Content (Join-Path $dir 'node_modules\.installed-lock') -Encoding ASCII
+}
+
+# Puts $new in the place of $old, keeping the old folder until the new one is there
+function Switch-Folder($new, $old) {
+    $aside = "$old-old"
+    if (Test-Path $aside) { Remove-Item $aside -Recurse -Force }
+    if (Test-Path $old) { Rename-Item $old (Split-Path -Leaf $aside) }
+    Move-Item $new $old
+    if (Test-Path $aside) { Remove-Item $aside -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
 function Test-Health {
