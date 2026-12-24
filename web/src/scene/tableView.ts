@@ -14,7 +14,8 @@ const RZ = 1.35;
 const TABLE_Y = 0.78;
 /** how long the last showdown stays up at most (it goes sooner when you make your next move) */
 const SHOWDOWN_MS = 25_000;
-/** in the view from your seat: after this long without a touch, the view turns to whoever is to act */
+/** a turn's countdown shows only in its last half minute (somebody alone with the bots has far longer) */
+const RUSH_MS = 30_000;
 const CARD_Y = TABLE_Y + 0.004;
 const SEAT_ANGLES = [120, 180, 240, 300, 0, 60].map((d) => (d * Math.PI) / 180);
 /** the rail: where people who watch a people table stand, at the back of the room (centre first) */
@@ -72,6 +73,8 @@ interface SeatView {
   bet: number;
   inHand: boolean;
   folded: boolean;
+  /** the cards were turned up already (all-in before the river) */
+  revealed: boolean;
   turnStart: number;
   turnDeadline: number;
   actionUntil: number;
@@ -79,6 +82,10 @@ interface SeatView {
   plateH: number;
   compactH: number;
   hideableH: number;
+  halfW: number;
+  /** how far the plate is moved aside right now, so it does not lie under the Play card (px) */
+  dx: number;
+  dy: number;
 }
 
 function ellipsePoint(angle: number, rx: number, rz: number, y: number) {
@@ -105,7 +112,12 @@ export class TableView {
   /** the board's cards as text, for the showdown panel */
   private boardCards: string[] = [];
   private potPile?: THREE.Group;
+  /** chips in the pile in the middle */
   private potAmount = 0;
+  /** all chips in this hand, the bets in front of the players too: what the Play screen calls the pot */
+  private potTotal = 0;
+  /** counts the times the table was cleared: an animation that waited longer than that must not go on */
+  private epoch = 0;
   private button: THREE.Mesh;
   private loose: THREE.Object3D[] = [];
   private active = true;
@@ -118,10 +130,12 @@ export class TableView {
   /** seated characters kept hidden while the same person walks over from the rail to sit down */
   private walkingIn = new WeakSet<THREE.Object3D>();
   handId = 0;
+  /** sharpness of the picture; lowered step by step on a device that cannot keep up (see watchSpeed) */
+  private pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
 
   constructor(private container: HTMLElement) {
-    this.renderer = new THREE.WebGLRenderer({ antialias: true });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -167,7 +181,7 @@ export class TableView {
     };
     // the camera carries your own cards in the view from your seat, so it is part of the scene
     this.scene.add(this.camera);
-    this.controls.addEventListener('start', () => { this.panHome = false; });
+    this.controls.addEventListener('start', () => { this.panHome = false; this.glide = undefined; });
     this.controls.minDistance = 3;
     this.controls.maxDistance = 13;
     this.controls.minPolarAngle = 0.2;
@@ -213,7 +227,11 @@ export class TableView {
       if (this.mySeat()) this.togglePov();
     });
 
-    new ResizeObserver(() => this.resize()).observe(container);
+    const hidden = () => this.tweens.setInstant(document.hidden);
+    document.addEventListener('visibilitychange', hidden);
+    hidden();
+
+    new ResizeObserver(() => { this.resize(); this.measureObstacles(); }).observe(container);
     this.resize();
     this.renderer.setAnimationLoop(() => this.frame());
   }
@@ -237,13 +255,15 @@ export class TableView {
     const fill = new THREE.DirectionalLight(0xb0c0ff, 0.9);
     fill.position.set(-4, 5, 6);
     s.add(fill);
+    // (phones and tablets: half the detail in the shadows, which nobody sees at that size)
+    const small = matchMedia('(pointer: coarse)').matches;
     // two softer lamps instead of one hot spot, so the middle of the felt is not washed out
     for (const x of [-1.25, 1.25]) {
       const spot = new THREE.SpotLight(0xffe2b0, 24, 12, 0.85, 1, 1.6);
       spot.position.set(x, 3.9, 0.15);
       spot.target.position.set(x * 0.7, 0, 0.1);
       spot.castShadow = true;
-      spot.shadow.mapSize.set(2048, 2048);
+      spot.shadow.mapSize.setScalar(small ? 1024 : 2048);
       spot.shadow.bias = -0.0004;
       spot.shadow.normalBias = 0.02;
       s.add(spot, spot.target);
@@ -375,7 +395,7 @@ export class TableView {
     return {
       seat, angle, charPos, cardPos, betPos, btnPos, chair, label, betLabel,
       el: { bot: q('.sl-botname'), botDot: q('.bot-dot'), owner: q('.sl-ownername'), ownerDot: q('.owner-dot'), stack: q('.sl-stack'), badges: q('.sl-badges'), action: q('.sl-action'), timer: q('.sl-timer > div'), cards: q('.sl-cards') },
-      cards: [], bet: 0, inHand: false, folded: false, turnStart: 0, turnDeadline: 0, actionUntil: 0, plateH: 93, compactH: 54, hideableH: 39,
+      cards: [], bet: 0, inHand: false, folded: false, revealed: false, turnStart: 0, turnDeadline: 0, actionUntil: 0, plateH: 93, compactH: 54, hideableH: 39, halfW: 60, dx: 0, dy: 0,
     };
   }
 
@@ -402,7 +422,7 @@ export class TableView {
   private removeCharacter(sv: SeatView) {
     if (!sv.character) return;
     this.scene.remove(sv.character.object);
-    if (sv.character instanceof ModelCharacter) sv.character.dispose();
+    sv.character.dispose();
     sv.character = undefined;
   }
 
@@ -467,6 +487,7 @@ export class TableView {
     // walking to a chair and taken away before getting there: show the seated one at once
     if (f.arrive) { const a = f.arrive; f.arrive = undefined; a(); return; }
     this.scene.remove(f.character.object);
+    f.character.dispose();
     f.label.remove();
     this.rail.delete(id);
   }
@@ -526,6 +547,17 @@ export class TableView {
     const sv = this.seats[seat];
     this.removeCharacter(sv);
     sv.info = undefined;
+    // nothing of the last hand stays in front of an empty chair
+    for (const c of sv.cards) this.scene.remove(c);
+    sv.cards = [];
+    this.setBetPile(sv, 0);
+    sv.inHand = false;
+    sv.turnDeadline = 0;
+    sv.actionUntil = 0;
+    sv.el.cards.innerHTML = '';
+    sv.el.badges.innerHTML = '';
+    sv.el.action.classList.remove('show');
+    sv.label.classList.remove('folded', 'winner', 'turn', 'unranked', 'out', 'rush', 'acting', 'disconnected', 'human', 'leaving');
     sv.label.classList.add('empty');
     sv.el.bot.textContent = 'Empty seat';
     sv.el.owner.textContent = '';
@@ -551,6 +583,7 @@ export class TableView {
     // your own plate: your chips are on the Play card already
     sv.label.classList.toggle('mine', !!i.human && sv === this.mySeat());
     sv.label.classList.toggle('disconnected', !i.botConnected);
+    sv.label.classList.toggle('leaving', !!i.leaving);
     if (sv.character) {
       sv.character.setBase(!i.botConnected ? 'sleep' : sv.folded ? 'fold' : sv.turnDeadline > Date.now() ? 'thinking' : 'idle');
     }
@@ -589,6 +622,7 @@ export class TableView {
         <div class="sd-hand">${esc(r.handName)}<span class="sd-won"></span></div></div>`;
     }).join('');
     this.showdown.classList.remove('hidden', 'pop');
+    this.measureObstacles();
     void this.showdown.offsetWidth;
     this.showdown.classList.add('pop');
   }
@@ -602,7 +636,7 @@ export class TableView {
       const row = this.showdown.querySelector<HTMLElement>(`.sd-row[data-seat="${seat}"]`);
       if (!row) continue;
       row.classList.add('won');
-      row.querySelector('.sd-won')!.textContent = ` · wins ${fmt(amount)}`;
+      row.querySelector('.sd-won')!.textContent = ` +${fmt(amount)}`;
     }
   }
 
@@ -700,7 +734,10 @@ export class TableView {
   }
 
   private clearTable() {
+    this.epoch++;
+    this.potTotal = 0;
     for (const sv of this.seats) {
+      sv.revealed = false;
       for (const c of sv.cards) this.scene.remove(c);
       sv.cards = [];
       if (sv.betPile) this.scene.remove(sv.betPile);
@@ -710,7 +747,7 @@ export class TableView {
       sv.folded = false;
       sv.turnDeadline = 0;
       sv.el.cards.innerHTML = '';
-      sv.label.classList.remove('folded', 'winner', 'turn', 'unranked', 'out');
+      sv.label.classList.remove('folded', 'winner', 'turn', 'unranked', 'out', 'rush');
       sv.el.badges.innerHTML = '';
     }
     for (const c of this.board) this.scene.remove(c);
@@ -730,6 +767,7 @@ export class TableView {
       case 'table_state': {
         // a fresh picture of the table (first connect, reconnect, or switching tables)
         // your own cards come right after this, in a my_cards event
+        this.tweens.finish();
         this.myCards.clear();
         this.myFolded = new Set(ev.hand?.players.filter((p) => p.folded).map((p) => p.seat) ?? []);
         const present = new Set(ev.seats.map((s) => s.seat));
@@ -752,6 +790,13 @@ export class TableView {
         const info = this.seats[ev.seat]?.info;
         if (info?.human) this.leftChair.set(info.ownerId, { seat: ev.seat, at: performance.now() });
         this.clearSeat(ev.seat);
+        // everybody has gone home: an empty table, not the end of the last hand
+        if (!this.seats.some((s) => s.info)) {
+          this.clearTable();
+          this.button.visible = false;
+          this.lastAction.classList.add('hidden');
+          this.hideShowdown();
+        }
         break;
       }
       case 'rail':
@@ -780,10 +825,28 @@ export class TableView {
       }
       case 'action': this.onAction(ev); break;
       case 'street': void this.onStreet(ev); break;
+      case 'reveal':
+        // all-in with cards to come: the hands go face up now, their names come with the showdown;
+        // chips that nobody could call go back to their owner
+        if (ev.back) {
+          const sv = this.seats[ev.back.seat];
+          if (sv.info) sv.info.stack = ev.back.stack;
+          this.setBetPile(sv, ev.back.betTotal);
+          this.refreshSeat(sv);
+        }
+        this.potTotal = ev.pot;
+        ev.reveals.forEach((r, i) => {
+          const sv = this.seats[r.seat];
+          sv.revealed = true;
+          sv.cards.forEach((m, j) => void this.flip(m, r.cards[j], i * 0.18 + j * 0.08));
+          sv.el.cards.innerHTML = r.cards.map(cardHtml).join(' ');
+        });
+        if (this.active) sound.fx('reveal');
+        break;
       case 'showdown':
         ev.reveals.forEach((r, i) => {
           const sv = this.seats[r.seat];
-          sv.cards.forEach((m, j) => void this.flip(m, r.cards[j], i * 0.25 + j * 0.08));
+          if (!sv.revealed) sv.cards.forEach((m, j) => void this.flip(m, r.cards[j], i * 0.25 + j * 0.08));
           sv.el.cards.innerHTML = r.cards.map(cardHtml).join(' ') + `<div class="sl-hand">${r.handName}</div>`;
         });
         this.showShowdown(ev);
@@ -794,7 +857,8 @@ export class TableView {
           // a showdown winner cheers; a pot won without a showdown is just raked in
           const w = ev.handId === this.showdownHand ? ev.pots[0]?.winners[0] : undefined;
           const ch = w !== undefined ? this.seats[w.seat]?.info?.characterId : undefined;
-          if (ch) setTimeout(() => sound.say(ch, 'win'), 900);
+          const epoch = this.epoch;
+          if (ch) setTimeout(() => { if (epoch === this.epoch) sound.say(ch, 'win'); }, 900);
         }
         this.markShowdownWinners(ev);
         void this.onHandEnd(ev);
@@ -895,6 +959,7 @@ export class TableView {
       this.board.push(m);
     });
     this.setPot(h.pot - bets);
+    this.potTotal = h.pot;
     if (h.turn) {
       const sv = this.seats[h.turn.seat];
       sv.turnStart = Date.now();
@@ -911,6 +976,7 @@ export class TableView {
     if (this.showdownHand && ev.handId !== this.showdownHand && !ev.action.startsWith('post') && ev.seat === this.mySeat()?.seat) this.hideShowdown();
     const sv = this.seats[ev.seat];
     if (ev.action === 'fold') this.myFolded.add(ev.seat);
+    this.potTotal += Math.max(0, ev.amount);
     sv.turnDeadline = 0;
     sv.label.classList.remove('turn');
     if (sv.info) sv.info.stack = ev.stack;
@@ -955,9 +1021,12 @@ export class TableView {
   private async onStreet(ev: Extract<WatchEvent, { type: 'street' }>) {
     // after the flop, turn and river the first to act sits left of the button
     if (this.buttonSeat >= 0) this.nextSeat = this.actsAfter(this.buttonSeat);
-    await this.sweepBets();
-    this.setPot(ev.pot);
     this.boardCards = [...ev.board];
+    this.potTotal = ev.pot;
+    const epoch = this.epoch;
+    await this.sweepBets();
+    if (epoch !== this.epoch || ev.board.length < this.boardCards.length) return;
+    this.setPot(ev.pot);
     const newCards = ev.board.slice(this.board.length);
     const start = this.board.length;
     newCards.forEach((c, i) => {
@@ -973,11 +1042,16 @@ export class TableView {
   private async onHandEnd(ev: Extract<WatchEvent, { type: 'hand_end' }>) {
     this.nextSeat = null;
     for (const sv of this.seats) { sv.turnDeadline = 0; sv.label.classList.remove('turn'); }
-    await this.sweepBets();
+    const epoch = this.epoch;
     const total = ev.pots.reduce((a, p) => a + p.amount, 0);
+    this.potTotal = total; // (an uncalled bet went back)
+    await this.sweepBets();
+    if (epoch !== this.epoch) return;
     this.setPot(total);
-    await new Promise((r) => setTimeout(r, 400));
+    if (!document.hidden) await new Promise((r) => setTimeout(r, 400));
+    if (epoch !== this.epoch) return; // the next hand began already
     this.setPot(0);
+    this.potTotal = 0;
     const moves: Promise<void>[] = [];
     // what each winner takes from all the pots together
     const won = new Map<number, number>();
@@ -1011,6 +1085,7 @@ export class TableView {
     const end = me && ev.stacks.find((s) => s.seat === me.seat)?.stack;
     if (me && start !== undefined && end !== undefined && end < start) this.showLast(me, `LOST ${fmt(start - end)}`, 'bad', 'You');
     await Promise.all(moves);
+    if (epoch !== this.epoch) return;
     for (const s of ev.stacks) {
       const sv = this.seats[s.seat];
       if (sv.info) { sv.info.stack = s.stack; this.refreshSeat(sv); }
@@ -1029,6 +1104,7 @@ export class TableView {
     // POV: about 100 degrees across, whatever the shape of the screen
     this.povFov = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(50)) / (w / h))), 58, 100);
     this.camera.fov = THREE.MathUtils.lerp(this.orbitFov, this.povFov, easeInOutCubic(this.povMix));
+    this.heldX = -1;
     this.liftTo = this.liftGoal();
     this.liftNow = this.liftTo;
     this.applyLift();
@@ -1066,18 +1142,58 @@ export class TableView {
   togglePov() {
     this.povWanted = !this.povWanted;
     localStorage.setItem('p4ai.pov', this.povWanted ? '1' : '0');
-    // out of your seat: the table view looks over your shoulder, you a little right of the middle
-    // (the angle Alper set by hand, turned round to whichever seat is yours)
-    if (!this.povWanted && this.povSeat && this.povMix > 0) {
-      const p = this.povSeat.charPos;
-      const az = Math.atan2(p.x, p.z);
-      const c = Math.cos(az), s = Math.sin(az);
-      const turn = (out: THREE.Vector3, x: number, y: number, z: number) => out.set(x * c + z * s, y, -x * s + z * c);
-      turn(this.orbitTarget, 0.632, 0.667, 1.283);
-      turn(this.orbitPos, -4.187, 3.035, 6.07);
-    }
+    // out of your seat: the table view looks over your shoulder
+    if (!this.povWanted && this.povSeat && this.povMix > 0) this.shoulderView(this.povSeat, this.orbitPos, this.orbitTarget);
     this.updatePov(0);
   }
+
+  /**
+   * The table view of somebody who sits at it: over their shoulder, they a little right of the
+   * middle (the angle Alper set by hand, turned round to whichever seat is theirs).
+   */
+  private shoulderView(sv: SeatView, pos: THREE.Vector3, target: THREE.Vector3) {
+    const p = sv.charPos;
+    const az = Math.atan2(p.x, p.z);
+    const c = Math.cos(az), s = Math.sin(az);
+    const turn = (out: THREE.Vector3, x: number, y: number, z: number) => out.set(x * c + z * s, y, -x * s + z * c);
+    turn(target, 0.632, 0.667, 1.283);
+    turn(pos, -4.187, 3.035, 6.07);
+  }
+
+  /** the seat the table view is turned to: yours on the Play screen (computers), else -1 for the front */
+  private viewSeat = -1;
+  private glide?: { t: number; fromPos: THREE.Vector3; fromTarget: THREE.Vector3; toPos: THREE.Vector3; toTarget: THREE.Vector3 };
+  /** sit down and the table view goes behind your shoulder; stand up and it goes back to the front */
+  private followSeat() {
+    const me = !this.isPhone() && this.isPlaying() ? this.mySeat() : undefined;
+    const seat = me?.info?.human ? me.seat : -1;
+    if (seat === this.viewSeat) return;
+    this.viewSeat = seat;
+    const toPos = new THREE.Vector3(0, 4.9, 6.6), toTarget = this.home.clone();
+    if (me && seat >= 0) this.shoulderView(me, toPos, toTarget);
+    if (this.povMix > 0 || (this.povWanted && seat >= 0)) {
+      // looking out of the seat: this is where the table view will be when they come back to it
+      this.orbitPos.copy(toPos);
+      this.orbitTarget.copy(toTarget);
+      if (this.povMix > 0) return;
+    }
+    this.panHome = false;
+    this.glide = { t: 0, fromPos: this.camera.position.clone(), fromTarget: this.controls.target.clone(), toPos, toTarget };
+  }
+  private runGlide(dt: number) {
+    const g = this.glide;
+    if (!g) return;
+    g.t = Math.min(1, g.t + dt / 1.2);
+    const k = easeInOutCubic(g.t);
+    this.controls.target.lerpVectors(g.fromTarget, g.toTarget, k);
+    this.camera.position.lerpVectors(g.fromPos, g.toPos, k);
+    if (g.t >= 1) this.glide = undefined;
+  }
+
+  /** the page is laid out for a phone (the same width as in style.css; the 3D view alone may be narrow on a computer too) */
+  private isPhone() { return window.innerWidth <= 700 && window.innerHeight > 500; }
+  /** the Play tab shows this table (not the Table tab) */
+  private isPlaying() { return !!this.container.closest('.view-table')?.classList.contains('playing'); }
 
   /** the viewer's seat: the person themself, else one of their bots */
   private mySeat() {
@@ -1154,6 +1270,7 @@ export class TableView {
   private heldKey = '';
   /** where the held cards go across the view, in px: left of the board box when it sits over the view */
   private heldX = -1;
+  private heldAt = 0;
   /** hides the viewer's hole-card box under the table while the real cards are held */
   private heldStyle = document.createElement('style');
   private heldStyleSeat = -2;
@@ -1198,23 +1315,34 @@ export class TableView {
     const d = 0.6;
     const visH = 2 * d * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
     const visW = visH * this.camera.aspect;
-    const narrow = w < 700;
+    const narrow = this.isPhone();
     const cardH = visH * (narrow ? 0.27 : 0.3);
     const scale = cardH / CARD_D;
     const cardW = CARD_W * scale;
     const pxW = (cardW / visW) * w;
+    // where they go depends on the boxes of the page: looked up now and then, and after a resize
+    const look = this.heldX < 0 || performance.now() - this.heldAt > 250;
+    if (look) this.heldAt = performance.now();
     if (narrow) {
       // phones: off to the right and lower, so the middle of the table stays clear
       // (set before x is worked out: setting it after made the cards jump for one frame in every 15)
       this.heldX = w - pxW * 0.95;
-    } else if (this.heldX < 0 || this.frameNo % 15 === 0) {
+    } else if (look) {
       // computers: left of the board box when it sits over the 3D view, else in the middle
       const board = this.container.closest('.view-table')?.querySelector<HTMLElement>('.owner-hud .board-strip');
       const cr = this.container.getBoundingClientRect();
       const br = board?.getBoundingClientRect();
-      this.heldX = br && br.width && br.top < cr.bottom - 10 && br.bottom > cr.top
-        ? Math.max(pxW * 0.9, br.left - cr.left - pxW * 0.85)
-        : w / 2;
+      // (a phone turned sideways has the board at the bottom left: there they go to its right)
+      this.heldX = !br || !br.width || br.top >= cr.bottom - 10 || br.bottom <= cr.top ? w / 2
+        : br.left - cr.left < 60 ? br.right - cr.left + pxW * 0.95
+        : Math.max(pxW * 0.9, br.left - cr.left - pxW * 0.85);
+    }
+    // the action bar goes left of the cards, or above them where there is no room (see style.css)
+    if (look) {
+      const left = Math.round(this.heldX - pxW * 0.92);
+      this.container.style.setProperty('--held-left', `${left}px`);
+      this.container.style.setProperty('--held-top', `${Math.round((cardH / visH) * this.container.clientHeight)}px`);
+      this.container.classList.toggle('held-tight', left < 384);
     }
     const x = (this.heldX / w * 2 - 1) * (visW / 2);
     const y = -visH / 2 + cardH * (narrow ? 0.34 : 0.42);
@@ -1405,7 +1533,7 @@ export class TableView {
     // phones: down, so the far seats clear the Play card (the hole cards sit below the 3D view there)
     // not from your own seat: there the table is already in the middle of the picture
     if (this.povWanted && this.mySeat()) return 0;
-    if (this.container.clientWidth < 700) return -0.1;
+    if (this.isPhone()) return -0.1;
     // up while the viewer's own hole cards are shown over the bottom of the view, so they do not
     // cover the near seats; otherwise down, so the empty floor in front of the table goes away
     return this.container.closest('.view-table')?.querySelector('.owner-hud .oh-bot') ? 0.08 : -0.06;
@@ -1439,7 +1567,7 @@ export class TableView {
    * shown cards make it taller), so it never covers the face. With no room above (a head near the top
    * of the screen), the plate goes compact: bot name and stack only.
    */
-  private placeAbove(sv: SeatView, w: number, h: number, half: number) {
+  private placeAbove(sv: SeatView, w: number, h: number, half: number, aside: number) {
     const base = new THREE.Vector3();
     if (sv.character) sv.character.headWorld(base);
     else base.copy(sv.charPos).setY(1.25);
@@ -1447,10 +1575,81 @@ export class TableView {
     const fits = (H: number) => top.y - H - 4 >= 4;
     const compact = !fits(sv.plateH) && sv.plateH > sv.compactH;
     sv.label.classList.toggle('compact', compact);
-    const x = Math.min(Math.max(top.x, half + 4), w - half - 4);
-    const y = Math.max(4, top.y - (compact ? sv.compactH : sv.plateH) - 4);
+    let x = Math.min(Math.max(top.x, half + 4), w - half - 4);
+    let y = Math.max(4, top.y - (compact ? sv.compactH : sv.plateH) - 4);
+    const [dx, dy] = this.clearOf(x - sv.halfW, y, x + sv.halfW, y + (compact ? sv.compactH : sv.plateH));
+    sv.dx += (dx - sv.dx) * aside;
+    sv.dy += (dy - sv.dy) * aside;
+    x += sv.dx;
+    y += sv.dy;
     sv.label.style.transform = `translate(${x}px, ${y}px)`;
     sv.label.style.visibility = top.hidden ? 'hidden' : '';
+  }
+
+  /** the Play card, the last move and the action bar, in px of the view: plates keep clear of them */
+  private obstacles: { l: number; t: number; r: number; b: number }[] = [];
+  private measuredAt = 0;
+  private measureObstacles() {
+    this.measuredAt = performance.now();
+    const c = this.container.getBoundingClientRect();
+    this.obstacles = [];
+    // the last move and the showdown go between the Play card and the action bar, whatever their size
+    const card = this.container.querySelector('.play-card')?.getBoundingClientRect();
+    const bar = this.container.querySelector('.act-bar')?.getBoundingClientRect();
+    const hud = this.container.closest('.view-table')?.querySelector('.owner-hud')?.getBoundingClientRect();
+    const floor = [bar, hud].filter((r) => r && r.height && r.right > c.right - 320 && r.top < c.bottom).map((r) => r!.top - c.top);
+    // (the Next hand button is about to appear above your cards)
+    if (!bar?.height && hud?.height && !this.povWanted) floor.push(hud.top - c.top - 80);
+    this.container.style.setProperty('--info-top', `${Math.round(card?.height ? card.bottom - c.top : 0)}px`);
+    // a showdown that does not fit there goes to the empty floor at the bottom left
+    if (!this.showdown.classList.contains('hidden')) {
+      const room = Math.min(c.height, ...floor) - (card?.height ? card.bottom - c.top : 0) - this.lastAction.offsetHeight - 36;
+      const tooLong = !this.isPhone() && this.isPlaying() && this.showdown.scrollHeight > room;
+      // (from your own seat the action bar is at the bottom left; on a phone turned sideways, your cards are)
+      const low = window.innerHeight <= 500;
+      this.container.classList.toggle('sd-left', tooLong && !low && !this.povWanted);
+      this.container.classList.toggle('sd-none', tooLong && low);
+    }
+    for (const el of this.container.querySelectorAll<HTMLElement>('.play-card, .last-action, .showdown, .act-bar, .pov-bar')) {
+      const r = el.getBoundingClientRect();
+      if (r.width && r.height) this.obstacles.push({ l: r.left - c.left - 6, t: r.top - c.top - 6, r: r.right - c.left + 6, b: r.bottom - c.top + 6 });
+    }
+  }
+  /** the shortest way for a plate out from under them: how far right and down */
+  private clearOf(l: number, t: number, r: number, b: number): [number, number] {
+    const w = this.container.clientWidth, h = this.container.clientHeight;
+    let dx = 0, dy = 0;
+    for (let round = 0; round < 3; round++) {
+      const o = this.obstacles.find((q) => l + dx < q.r && r + dx > q.l && t + dy < q.b && b + dy > q.t);
+      if (!o) return [dx, dy];
+      const ways: [number, number][] = [[o.l - (r + dx), 0], [o.r - (l + dx), 0], [0, o.t - (b + dy)], [0, o.b - (t + dy)]];
+      const ok = ways.filter(([x, y]) => l + dx + x >= 0 && r + dx + x <= w && t + dy + y >= 0 && b + dy + y <= h);
+      const best = ok.sort((p, q) => Math.abs(p[0]) + Math.abs(p[1]) - Math.abs(q[0]) - Math.abs(q[1]))[0];
+      if (!best) return [dx, dy];
+      dx += best[0];
+      dy += best[1];
+    }
+    return [dx, dy];
+  }
+
+  // a slow graphics card: fewer pixels rather than a stuttering table
+  private slowSince = 0;
+  private frames = 0;
+  private framesFrom = 0;
+  private watchSpeed(now: number) {
+    this.frames++;
+    if (now - this.framesFrom < 2000) return;
+    const fps = (this.frames * 1000) / (now - this.framesFrom);
+    const gap = now - this.framesFrom > 4000; // the page was hidden or busy: says nothing
+    this.frames = 0;
+    this.framesFrom = now;
+    if (gap || fps > 32) { this.slowSince = 0; return; }
+    // slow for four seconds running
+    if (++this.slowSince < 2 || this.pixelRatio <= 0.75) return;
+    this.slowSince = 0;
+    this.pixelRatio = Math.max(0.75, this.pixelRatio * 0.78);
+    this.renderer.setPixelRatio(this.pixelRatio);
+    this.resize();
   }
 
   /** full and compact plate heights; the parts a compact plate hides are measured while shown */
@@ -1462,6 +1661,9 @@ export class TableView {
     }
     const last = sv.el.timer.parentElement!;
     const bottom = last.offsetTop + last.offsetHeight;
+    // half the width of what is drawn: the one-line pill on the Play screen, else the plate
+    const pill = sv.label.querySelector<HTMLElement>('.sl-pill');
+    sv.halfW = (pill?.offsetWidth || sv.el.bot.parentElement!.offsetWidth || 120) / 2;
     sv.plateH = compact ? bottom + sv.hideableH : bottom;
     sv.compactH = compact ? bottom : bottom - sv.hideableH;
   }
@@ -1476,10 +1678,13 @@ export class TableView {
     this.walkRail(dt);
     if (this.showdownHand && now - this.showdownAt > SHOWDOWN_MS) this.hideShowdown();
     if (!this.active) return;
+    this.watchSpeed(now);
+    if (this.frameNo % 10 === 0) this.followSeat();
     if (!this.updatePov(dt)) {
+      this.runGlide(dt);
       this.controls.update();
       this.clampPan(dt);
-    }
+    } else this.glide = undefined;
     this.updateHeld();
     if (this.frameNo % 10 === 0) this.liftTo = this.liftGoal();
     if (this.liftNow !== this.liftTo) {
@@ -1492,12 +1697,14 @@ export class TableView {
     const h = this.container.clientHeight;
     const wall = Date.now();
     const head = new THREE.Vector3();
-    const narrow = w < 700;
+    const narrow = this.isPhone();
     // which way the camera looks from, across the floor: seats on that side are the near ones
     const camX = this.camera.position.x - this.controls.target.x, camZ = this.camera.position.z - this.controls.target.z;
     const camLen = Math.hypot(camX, camZ) || 1;
     // the Play screen on a computer: every plate above its head (Alper's choice)
-    const playing = !narrow && !!this.container.closest('.view-table')?.classList.contains('playing');
+    const playing = !narrow && this.isPlaying();
+    if (now - this.measuredAt > 200) this.measureObstacles();
+    const aside = Math.min(1, dt * 9);
     for (const sv of this.seats) {
       // the nearest seats' plates go below them, as their heads cover the table; on phones the side
       // seats too, otherwise their plates collide with the far seats. Turning the view changes
@@ -1511,13 +1718,17 @@ export class TableView {
       } else {
         // the plate's height changes only with its content: measure it now and then
         if (this.frameNo % 15 === sv.seat) this.measurePlate(sv);
-        this.placeAbove(sv, w, h, w < 900 ? 54 : 78);
+        this.placeAbove(sv, w, h, w < 900 ? 54 : 78, aside);
       }
+      if (below) sv.dx = sv.dy = 0;
       // your own plate would sit on your nose
       if (this.povMix > 0.35 && sv === this.povSeat) sv.label.style.visibility = 'hidden';
       if (sv.turnDeadline > wall) {
-        const frac = (sv.turnDeadline - wall) / (sv.turnDeadline - sv.turnStart);
-        sv.el.timer.style.width = `${frac * 100}%`;
+        // somebody alone with the bots has minutes: only the last half minute is counted down
+        const total = Math.min(RUSH_MS, sv.turnDeadline - sv.turnStart);
+        const frac = (sv.turnDeadline - wall) / total;
+        sv.label.classList.toggle('rush', frac <= 1);
+        sv.el.timer.style.width = `${Math.min(1, frac) * 100}%`;
         sv.el.timer.parentElement!.classList.toggle('low', frac < 0.3);
       }
       if (sv.actionUntil && now > sv.actionUntil) {
@@ -1538,8 +1749,10 @@ export class TableView {
       f.label.style.transform = `translate(calc(${p.x}px - 50%), calc(${p.y}px - 100%))`;
       f.label.style.visibility = p.hidden ? 'hidden' : '';
     }
-    if (this.potAmount > 0) {
-      this.potLabel.textContent = 'Pot ' + fmt(this.potAmount);
+    // (from your own seat it would lie over your cards: there the board box says it)
+    const pot = playing && this.povMix > 0.5 ? 0 : this.isPlaying() ? this.potTotal : this.potAmount;
+    if (pot > 0) {
+      this.potLabel.textContent = 'Pot ' + fmt(pot);
       this.potLabel.classList.remove('hidden');
       // the Play screen on a computer: on the felt between the board and the camera, not above
       // the chips, where it covers the board

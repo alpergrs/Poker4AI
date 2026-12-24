@@ -1,11 +1,15 @@
-import type { DataSource, TableSummary, WatchEvent } from '../../../shared/protocol';
+import type { DataSource, SeatInfo, TableSummary, WatchEvent } from '../../../shared/protocol';
 import { cardHtml, fmt } from '../scene/tableView';
 import { charById } from '../characters/defs';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
+const look = (s: SeatInfo) => `${s.characterId}|${s.variant}|${s.modelUrl ?? ''}`;
+
 export class Panel {
   private names = new Map<number, string>();
+  /** what each seat looks like, to tell a new look from any other change of the seat */
+  private looks = new Map<number, string>();
   private owners = new Map<number, { id: string; name: string }>();
   private bots = new Map<string, number>();
   private tableId = '';
@@ -39,8 +43,11 @@ export class Panel {
         if (b.dataset.tab === 'lb') void this.refreshLeaderboard();
       }),
     );
-    setInterval(() => void this.refreshLeaderboard(), 3000);
+    // kept fresh only while somebody can see it
+    setInterval(() => { if (this.lbShown && !document.hidden) void this.refreshLeaderboard(); }, 5000);
   }
+
+  private get lbShown() { return !this.lb.classList.contains('hidden') && this.lb.offsetParent !== null; }
 
   private name(seat: number) {
     return `<b>${esc(this.names.get(seat) ?? 'Seat ' + (seat + 1))}</b>`;
@@ -86,8 +93,8 @@ export class Panel {
         this.tableId = ev.tableId;
         if (this.select) this.select.value = ev.tableId;
         this.sb = ev.sb; this.bb = ev.bb; this.tableName = ev.name;
-        this.names.clear(); this.owners.clear(); this.bots.clear();
-        ev.seats.forEach((s) => { this.names.set(s.seat, s.botName); this.owners.set(s.seat, { id: s.ownerId, name: s.ownerName }); this.bots.set(s.botId, s.seat); });
+        this.names.clear(); this.owners.clear(); this.bots.clear(); this.looks.clear();
+        ev.seats.forEach((s) => { this.looks.set(s.seat, look(s)); this.names.set(s.seat, s.botName); this.owners.set(s.seat, { id: s.ownerId, name: s.ownerName }); this.bots.set(s.botId, s.seat); });
         this.setHeader(ev.hand?.handId);
         this.board.innerHTML = ev.hand ? ev.hand.board.map(cardHtml).join(' ') : '';
         break;
@@ -97,13 +104,18 @@ export class Panel {
         break;
       case 'seat_update': {
         const known = this.names.get(ev.seat.seat) === ev.seat.botName;
+        const sameLook = this.looks.get(ev.seat.seat) === look(ev.seat);
+        this.looks.set(ev.seat.seat, look(ev.seat));
         this.names.set(ev.seat.seat, ev.seat.botName);
         this.owners.set(ev.seat.seat, { id: ev.seat.ownerId, name: ev.seat.ownerName });
         this.bots.set(ev.seat.botId, ev.seat.seat);
         if (!known) {
+          // "House Ozan" says it all; others play as somebody
+          if (ev.seat.botName.startsWith('House ') && ev.seat.ownerName.startsWith('Poker4AI')) { this.add(`${this.name(ev.seat.seat)} sits down`, 'sys'); break; }
           this.add(`${this.name(ev.seat.seat)}${ev.seat.human ? '' : ` (${esc(ev.seat.ownerName)})`} sits down as <b>${esc(charById(ev.seat.characterId).name)}</b>`, 'sys');
           break;
         }
+        if (sameLook) break;
         this.add(`${this.name(ev.seat.seat)} is now playing as <b>${esc(ev.seat.modelUrl ? 'a custom model' : charById(ev.seat.characterId).name)}</b>`, 'sys');
         break;
       }
@@ -140,6 +152,9 @@ export class Panel {
       case 'street':
         this.board.innerHTML = ev.board.map(cardHtml).join(' ');
         this.add(`<span class="street">${ev.street.toUpperCase()}</span> ${ev.board.map(cardHtml).join(' ')} · pot ${fmt(ev.pot)}`, 'streetline');
+        break;
+      case 'reveal':
+        this.add(`All-in: ${ev.reveals.map((r) => `${this.name(r.seat)} ${r.cards.map(cardHtml).join(' ')}`).join(' · ')}`, 'allin');
         break;
       case 'showdown':
         for (const r of ev.reveals) this.add(`${this.name(r.seat)} shows ${r.cards.map(cardHtml).join(' ')} · ${r.handName}`);

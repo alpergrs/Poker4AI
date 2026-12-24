@@ -3,6 +3,8 @@ import { describeHand } from '../../../shared/evaluator';
 import { isRed, rankLabel, suitGlyph } from '../scene/textures';
 import { fmt } from '../scene/tableView';
 
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
 interface Mine {
   seat: number;
   botName: string;
@@ -49,9 +51,12 @@ export class OwnerHud {
         const bar = m.el?.querySelector<HTMLElement>('.oh-timer > div');
         if (!bar || !m.deadline) continue;
         const left = Math.max(0, m.deadline - now);
-        bar.style.width = `${(left / (m.deadline - m.turnStart)) * 100}%`;
+        // only the last half minute is counted down (alone with the bots you have far longer)
+        const total = Math.min(30_000, m.deadline - m.turnStart);
+        bar.style.width = `${Math.min(1, left / total) * 100}%`;
+        bar.parentElement!.classList.toggle('idle', left > total + 500);
         const secs = m.el!.querySelector('.oh-secs');
-        if (secs) secs.textContent = `${Math.ceil(left / 1000)}s`;
+        if (secs) secs.textContent = left > total + 500 ? '' : ` · ${Math.ceil(left / 1000)}s`;
       }
       requestAnimationFrame(tick);
     };
@@ -73,9 +78,11 @@ export class OwnerHud {
             this.bets.set(p.seat, p.bet);
             const n = this.names.get(p.seat);
             if (n?.ownerId !== this.ownerId) continue;
+            const turn = h.turn?.seat === p.seat;
             this.mine.set(p.seat, {
-              seat: p.seat, botName: n.name, startStack: p.startStack, stack: p.stack, folded: p.folded, status: p.folded ? 'Folded' : 'Waiting',
-              statusCls: '', deadline: h.turn?.seat === p.seat ? h.turn.deadline : 0, turnStart: Date.now(), unranked: h.unranked.includes(p.seat),
+              seat: p.seat, botName: n.name, startStack: p.startStack, stack: p.stack, folded: p.folded,
+              status: p.folded ? 'Folded' : turn ? (n.human ? 'Your move' : 'Thinking') : p.allIn ? 'All-in' : 'Waiting',
+              statusCls: turn ? 'turn' : '', deadline: h.turn?.seat === p.seat ? h.turn.deadline : 0, turnStart: Date.now(), unranked: h.unranked.includes(p.seat),
             });
           }
           this.streetPot = h.pot - h.players.reduce((a, p) => a + p.bet, 0);
@@ -85,6 +92,20 @@ export class OwnerHud {
       }
       case 'seat_update':
         this.names.set(ev.seat.seat, { name: ev.seat.botName, ownerId: ev.seat.ownerId, human: ev.seat.human });
+        break;
+      case 'seat_leave':
+        this.names.delete(ev.seat);
+        if (this.mine.delete(ev.seat)) this.render(true);
+        // the last one stood up: the board goes with them
+        if (!this.names.size) { this.board = []; this.streetPot = 0; this.bets.clear(); this.render(false); }
+        break;
+      case 'reveal':
+        if (ev.back) {
+          this.bets.set(ev.back.seat, ev.back.betTotal);
+          const m = this.mine.get(ev.back.seat);
+          if (m) m.stack = ev.back.stack;
+        }
+        this.render(false);
         break;
       case 'hand_start':
         this.mine.clear();
@@ -102,7 +123,7 @@ export class OwnerHud {
         const m = this.mine.get(ev.seat);
         if (!m) return;
         m.cards = ev.cards;
-        m.status = 'Waiting';
+        if (m.status === 'Waiting for cards') m.status = 'Waiting';
         this.render(true);
         break;
       }
@@ -183,7 +204,7 @@ export class OwnerHud {
       const el = this.root.querySelector<HTMLElement>(`[data-seat="${m.seat}"]`)!;
       m.el = el;
       el.className = `oh-bot ${m.statusCls} ${m.folded ? 'folded' : ''} ${m.deadline ? 'on-turn' : ''}`;
-      el.querySelector('.oh-head')!.innerHTML = `<span class="oh-you">${this.names.get(m.seat)?.human ? 'YOU' : 'YOUR BOT'}</span> ${m.botName}<span class="oh-stack" title="Chips in front of this bot">${fmt(m.stack)}</span>${m.unranked ? ' <span class="badge unranked" title="Another of your bots is in this hand, so winnings from it do not count on the leaderboard">UNRANKED</span>' : ''}`;
+      el.querySelector('.oh-head')!.innerHTML = `<span class="oh-you">${this.names.get(m.seat)?.human ? 'YOU' : 'YOUR BOT'}</span> ${esc(m.botName)}<span class="oh-stack" title="Chips in front of this bot">${fmt(m.stack)}</span>${m.unranked ? ' <span class="badge unranked" title="Another of your bots is in this hand, so winnings from it do not count on the leaderboard">UNRANKED</span>' : ''}`;
       const cardsEl = el.querySelector<HTMLElement>('.oh-cards')!;
       const key = m.cards?.join('') ?? '';
       if (cardsEl.dataset.key !== key) {
@@ -191,7 +212,7 @@ export class OwnerHud {
         cardsEl.innerHTML = m.cards ? m.cards.map(bigCard).join('') : '<div class="bigcard back"></div><div class="bigcard back"></div>';
       }
       el.querySelector('.oh-hand')!.textContent = m.cards && !m.folded ? describeHand(m.cards, this.board) : '';
-      el.querySelector('.oh-status')!.innerHTML = m.deadline ? `${m.status} · <span class="oh-secs"></span>` : m.status;
+      el.querySelector('.oh-status')!.innerHTML = m.deadline ? `${m.status}<span class="oh-secs"></span>` : m.status;
     }
   }
 

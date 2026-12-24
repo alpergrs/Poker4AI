@@ -81,7 +81,8 @@ export class ModelCharacter {
     });
   }
 
-  dispose() { this.disposed = true; }
+  /** (the model itself stays in the cache, for the next time it is needed) */
+  dispose() { this.disposed = true; this.fallback.dispose(); }
 
   setBase(m: Mood) { this.base = m; this.fallback.setBase(m); }
   react(m: Mood, seconds: number) {

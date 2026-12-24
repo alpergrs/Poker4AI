@@ -189,8 +189,10 @@ class Sound {
 
   // ---- effects
   /** play a table effect, `delay` seconds from now */
-  fx(name: 'shuffle' | 'deal' | 'check' | 'chips' | 'allin' | 'fold' | 'win' | 'timeout', delay = 0) {
-    if (!this.live || !this.settings.effects || !this.ensure()) return;
+  fx(name: 'shuffle' | 'deal' | 'check' | 'chips' | 'allin' | 'fold' | 'win' | 'timeout' | 'reveal' | 'turn' | 'hurry', delay = 0) {
+    // your own turn is heard from another tab too: that is when it matters most
+    const forYou = name === 'turn' || name === 'hurry';
+    if (!(this.live || (forYou && this.settings.on && this.unlocked)) || !this.settings.effects || !this.ensure()) return;
     const t = this.ctx!.currentTime + delay;
     switch (name) {
       case 'shuffle': // two riffles, then the cards squared on the felt
@@ -220,6 +222,17 @@ class Sound {
       case 'win':
         for (let i = 0; i < 18; i++) this.clink(t + 0.05 + i * 0.05 + Math.random() * 0.03, 0.09);
         [523, 659, 784, 1047].forEach((f, i) => this.tone(t + i * 0.09, 0.35, f, 0.08, 'triangle'));
+        break;
+      case 'reveal': // cards turned face up on the felt
+        for (let i = 0; i < 4; i++) this.noise(t + i * 0.11, 0.06, 1500, 0.9, 0.16, 'bandpass', 3200);
+        break;
+      case 'turn': // your move: two soft notes
+        this.tone(t, 0.16, 587, 0.07, 'sine');
+        this.tone(t + 0.11, 0.3, 880, 0.07, 'sine');
+        break;
+      case 'hurry': // the last seconds
+        this.tone(t, 0.07, 1047, 0.09, 'triangle');
+        this.tone(t + 0.14, 0.07, 1047, 0.09, 'triangle');
         break;
       case 'timeout':
         this.tone(t, 0.35, 180, 0.15, 'square', 120);

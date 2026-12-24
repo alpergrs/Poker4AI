@@ -5,11 +5,13 @@ import { describeHand } from '../../../shared/evaluator';
 import { api, ApiError } from '../live/api';
 import { isRed, rankLabel, suitGlyph } from '../scene/textures';
 import { fmt } from '../scene/tableView';
+import { localDeadlines } from '../live/liveSource';
+import { sound } from '../audio/sound';
 
 type MyTurn = Extract<WatchEvent, { type: 'my_turn' }>;
 export interface PlayState {
   player: { botId: string; name: string; characterId: string; variant: number; chips: number; elo: number; nextMilestone: number; refills: number; hands: number };
-  seat: { tableId: string; tableName: string; seat: number; leaving: boolean } | null;
+  seat: { tableId: string; tableName: string; seat: number; leaving: boolean; moving?: boolean } | null;
   waitingFor: string | null;
   canRefill: boolean;
   refillInMs: number;
@@ -18,16 +20,23 @@ export interface PlayState {
   turn: MyTurn | null;
   /** you are the only person at your table and the next hand waits for you */
   next?: boolean;
+  /** how many others at your table can play the next hand */
+  opponents?: number;
   /** you were the first person at your table: you choose its bots */
   host?: boolean;
   /** superfast on or off; null when you are not alone at your table */
   fast?: boolean | null;
   history: { at: number; delta: number; kind: string; handId: number | null; detail: string }[];
-  rules: { buyIn: number; turnMs: number; refillCooldownMs: number; dailyPairCap: number; k: number; startElo: number; sitOutAfter: number };
+  rules: { buyIn: number; turnMs: number; aloneTurnMs?: number; refillCooldownMs: number; dailyPairCap: number; k: number; startElo: number; sitOutAfter: number };
 }
 
 /** positions on the raise slider */
 const STEPS = 1000;
+/** raises come in tens (the minimum and all-in are exact) */
+const tidy = (v: number) => Math.round(v / 10) * 10;
+const TITLE = document.title;
+/** the countdown turns loud when this much is left */
+const HURRY_MS = 8000;
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const mmss = (ms: number) => {
   const s = Math.ceil(ms / 1000);
@@ -40,6 +49,7 @@ const STATUS: Record<string, string> = {
   moving: 'Tables are being merged: you move to another table after this hand.',
   left: 'You stood up. Your chips are kept for next time.',
   leaving: 'You stand up when this hand is over.',
+  returned: 'The server was restarted. You have your seat back.',
 };
 
 export class PlayView {
@@ -57,6 +67,14 @@ export class PlayView {
   private refillAt = 0;
   private poll?: ReturnType<typeof setInterval>;
   private raiseTo = 0;
+  /** the last seconds of this turn were announced already */
+  private warned = false;
+  /** change the raise by so many chips (the arrow keys) */
+  private bump?: (by: number) => void;
+  private soon?: ReturnType<typeof setTimeout>;
+  private noteTimer?: ReturnType<typeof setTimeout>;
+  /** read out by screen readers when it is your move */
+  private spoken = document.createElement('div');
   /** your hole cards and the board, shown in the action bar on phones (where it covers the hole cards) */
   private mine?: { handId: number; seat: number; cards: Card[] };
   private board: Card[] = [];
@@ -65,22 +83,36 @@ export class PlayView {
   /** the card folded to one line (the default on phones, where it would cover the far seats) */
   private mini = (() => {
     const saved = localStorage.getItem('p4ai.playCardMini');
-    return saved ? saved === '1' : matchMedia('(max-width: 700px)').matches;
+    return saved ? saved === '1' : matchMedia('(max-width: 1100px), (max-height: 500px)').matches;
   })();
 
   constructor(stage: HTMLElement, private hooks: { watch(tableId: string): void; pickCharacter(botId: string): void; changed(): void }) {
     this.card.className = 'play-card hidden';
     this.bar.className = 'act-bar hidden';
-    stage.append(this.card, this.bar);
+    this.bar.setAttribute('role', 'group');
+    this.bar.setAttribute('aria-label', 'Your move');
+    this.spoken.className = 'sr-only';
+    this.spoken.setAttribute('aria-live', 'assertive');
+    stage.append(this.card, this.bar, this.spoken);
+    // (also while the tab is hidden, where there are no animation frames: that is when it matters)
+    setInterval(() => {
+      if (!this.turn || this.warned || this.turn.deadline - Date.now() > HURRY_MS) return;
+      this.warned = true;
+      this.bar.classList.add('hurry');
+      if (this.turn.deadline > Date.now()) sound.fx('hurry');
+    }, 500);
     const tick = () => {
       if (this.active) {
         const bar = this.bar.querySelector<HTMLElement>('.ab-timer > div');
         if (bar && this.turn) {
+          // alone with the bots there is no rush: only the last half minute is counted down
           const total = this.state?.rules.turnMs ?? 30000;
           const left = Math.max(0, this.turn.deadline - Date.now());
+          const rush = left <= total + 500;
+          bar.parentElement!.classList.toggle('idle', !rush);
           bar.style.width = `${Math.min(100, (left / total) * 100)}%`;
           const secs = this.bar.querySelector('.ab-secs');
-          if (secs) secs.textContent = `${Math.ceil(left / 1000)}s`;
+          if (secs) secs.textContent = rush ? `${Math.ceil(left / 1000)}s` : '';
         }
         const rf = this.card.querySelector<HTMLButtonElement>('.pc-refill');
         if (rf && this.refillAt) {
@@ -91,15 +123,19 @@ export class PlayView {
       requestAnimationFrame(tick);
     };
     tick();
-    window.addEventListener('resize', () => this.layoutMarks());
+    new ResizeObserver(() => this.layoutMarks()).observe(this.bar);
     window.addEventListener('keydown', (e) => {
-      if (!this.active || this.busy || (e.target as HTMLElement)?.closest('input, textarea, select')) return;
+      if (!this.active || this.busy || (e.target as HTMLElement)?.closest('input:not([type=range]), textarea, select')) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat && !e.key.startsWith('Arrow')) return;
       const k = e.key.toLowerCase();
       if (!this.turn) {
         if (k === 'n' && this.next && !this.bar.classList.contains('hidden')) void this.nextHand();
         return;
       }
-      if (k === 'f') this.act('fold');
+      if ((k === 'arrowup' || k === 'arrowdown') && this.turn.canRaise) {
+        e.preventDefault();
+        this.bump?.(k === 'arrowup' ? 20 : -20);
+      } else if (k === 'f') this.act('fold');
       else if (k === 'c' || k === 'k') this.act(this.turn.canCheck ? 'check' : 'call');
       else if (k === 'r' && this.turn.canRaise) this.act('raise', this.raiseTo);
     });
@@ -112,34 +148,46 @@ export class PlayView {
   setActive(on: boolean) {
     this.active = on;
     this.card.classList.toggle('hidden', !on);
-    clearInterval(this.poll);
-    if (on) {
-      void this.refresh();
-      this.poll = setInterval(() => void this.refresh(), 5000);
-    }
+    if (on) void this.refresh();
+    // (while you sit at a table also from the other tabs of the site: your turn does not wait)
+    this.poll ??= setInterval(() => { if (this.state?.seat || (this.active && !document.hidden)) void this.refresh(); }, 5000);
     this.renderBar();
   }
 
   setSignedIn(on: boolean) {
     this.signedIn = on;
-    if (!on) { this.state = undefined; this.turn = undefined; }
+    if (!on) { this.state = undefined; this.next = this.lonely = false; this.mine = undefined; this.setTurn(undefined); }
     void this.refresh();
   }
 
   async refresh() {
     if (!this.signedIn) { this.render(); return; }
+    const n = ++this.asked;
+    const turnNo = this.turnNo;
+    const before = this.tableId;
+    let s: PlayState;
     try {
-      this.state = await api<PlayState>('api/play');
+      s = await api<PlayState>('api/play');
     } catch (e) {
+      if (n !== this.asked) return;
       if (e instanceof ApiError && e.status === 401) this.signedIn = false;
       this.render();
       return;
     }
-    const s = this.state;
+    if (n !== this.asked || !this.signedIn) return;
+    // stood up while this page was not connected (a phone that was locked): nobody could tell it
+    if (this.state?.seat && !s.seat && !s.waitingFor && Date.now() - this.toldAt > 6000) this.say(STATUS.disconnected!, 'bad');
+    this.state = s;
     this.refillAt = s.refillInMs > 0 ? Date.now() + s.refillInMs : 0;
-    if (s.turn && (!this.turn || this.turn.handId !== s.turn.handId || this.turn.deadline !== s.turn.deadline)) this.setTurn(s.turn);
-    if (!s.turn && this.turn && !s.seat) this.setTurn(undefined);
-    if (!!s.next !== this.next) { this.next = !!s.next; this.renderBar(); }
+    // (a turn that began or ended since the question was asked is newer than this answer)
+    if (turnNo === this.turnNo) {
+      if (s.turn) { localDeadlines(s.turn); this.takeTurn(s.turn); }
+      else if (this.turn) this.setTurn(undefined);
+    }
+    const lonely = !!s.seat && !s.seat.leaving && s.opponents === 0 && s.houseInMs == null;
+    if (!!s.next !== this.next || lonely !== this.lonely) { this.next = !!s.next; this.lonely = lonely; this.renderBar(); }
+    // the bar shows only at your own table: now it is known which one that is
+    else if (this.tableId !== before) this.renderBar();
     // follow the person to their table (they sat down, or the tables were merged)
     if (this.active && s.seat && s.seat.tableId !== this.watching) this.hooks.watch(s.seat.tableId);
     this.render();
@@ -151,10 +199,16 @@ export class PlayView {
       case 'table_state':
         this.watching = ev.tableId;
         this.board = ev.hand ? [...ev.hand.board] : [];
-        if (this.turn && ev.hand?.turn?.seat !== this.turn.seat) this.setTurn(undefined);
+        if (this.turn && ev.tableId === this.tableId && ev.hand?.turn?.seat !== this.turn.seat) this.setTurn(undefined);
+        else this.renderBar();
+        break;
+      case 'seat_update':
+      case 'seat_leave':
+        // who is here changes what the card offers (Start now, Superfast): ask again, once for a group
+        if (this.state?.seat) { clearTimeout(this.soon); this.soon = setTimeout(() => void this.refresh(), 250); }
         break;
       case 'my_turn':
-        this.setTurn(ev);
+        this.takeTurn(ev);
         break;
       case 'my_cards':
         this.mine = { handId: ev.handId, seat: ev.seat, cards: ev.cards };
@@ -175,24 +229,55 @@ export class PlayView {
         if (this.turn && ev.handId === this.turn.handId && ev.seat === this.turn.seat) this.setTurn(undefined);
         break;
       case 'hand_end':
-        if (this.turn) this.setTurn(undefined);
+        if (this.turn?.handId === ev.handId) this.setTurn(undefined);
         break;
       case 'my_status':
+        this.toldAt = Date.now();
         if (STATUS[ev.reason]) this.say(STATUS[ev.reason], ['left', 'leaving', 'moving'].includes(ev.reason) ? '' : 'bad');
         void this.refresh();
         break;
     }
   }
 
-  private say(text: string, cls = '') {
+  say(text: string, cls = '') {
     this.note = text;
     this.noteCls = cls;
     this.render();
+    // plain news goes away by itself; a problem stays until you do something about it
+    clearTimeout(this.noteTimer);
+    if (!cls) this.noteTimer = setTimeout(() => { this.note = ''; this.render(); }, 9000);
+  }
+
+  /** counts turns that began or ended, so an answer that was asked for before that is not believed */
+  private turnNo = 0;
+  /** when the server last said what happened to your seat */
+  private toldAt = 0;
+  /** counts the questions to the server: only the newest answer counts */
+  private asked = 0;
+  /** nobody to play against: every bot was sent away */
+  private lonely = false;
+
+  /** a turn from the feed or the state; the same one again changes nothing but its time */
+  private takeTurn(t: MyTurn) {
+    const cur = this.turn;
+    if (!cur || cur.handId !== t.handId || cur.toCall !== t.toCall || cur.pot !== t.pot || cur.bet !== t.bet) return this.setTurn(t);
+    const shorter = cur.deadline - t.deadline > 3000; // somebody sat down: the normal time counts now
+    if (shorter || t.deadline - cur.deadline > 3000) cur.deadline = t.deadline;
+    if (shorter) sound.fx('turn');
   }
 
   private setTurn(t: MyTurn | undefined) {
+    this.turnNo++;
     this.turn = t;
-    if (t) this.raiseTo = t.minRaiseTo;
+    this.warned = false;
+    this.bar.classList.remove('hurry');
+    if (t) {
+      this.raiseTo = t.minRaiseTo;
+      sound.fx('turn');
+      this.spoken.textContent = `Your move. Pot ${fmt(t.pot)}. ${t.toCall ? `${fmt(t.toCall)} to call.` : 'You can check.'}`;
+    } else this.spoken.textContent = '';
+    // seen from another tab
+    document.title = t ? `● Your move · ${TITLE}` : TITLE;
     this.renderBar();
   }
 
@@ -202,7 +287,9 @@ export class PlayView {
     this.note = '';
     this.render();
     try {
-      this.state = await api<PlayState>(path, { body });
+      const s = await api<PlayState>(path, { body });
+      this.asked++; // an older question still on its way would bring back the state before this click
+      this.state = s;
     } catch (e) {
       this.say((e as Error).message, 'bad');
     } finally {
@@ -246,14 +333,17 @@ export class PlayView {
     const p = s.player;
     let action = '';
     let where = '';
-    if (s.seat?.leaving) {
+    if (s.seat?.moving) {
+      where = `At <b>${esc(s.seat.tableName)}</b>: you move to another table after this hand`;
+      action = `<button class="pc-btn pc-leave" title="You stand up instead; your chips are kept">Stand up</button>`;
+    } else if (s.seat?.leaving) {
       where = `At <b>${esc(s.seat.tableName)}</b>: standing up after this hand`;
       action = `<button class="pc-btn pc-sit" title="Keep your seat">Stay</button>`;
     } else if (s.seat) {
       where = `At <b>${esc(s.seat.tableName)}</b>, seat ${s.seat.seat + 1}`;
       action = `<button class="pc-btn pc-leave" title="You stand up when this hand is over; your chips are kept">Stand up</button>`;
       // alone at the table: the house bots can answer at once
-      if (s.fast != null) action += `<button class="pc-btn pc-fast${s.fast ? ' on' : ''}" title="${s.fast ? 'Superfast is on: the bots play at once. Tap to turn it off' : 'The bots play at once instead of thinking a second or two'}">Superfast${s.fast ? ' on' : ''}</button>`;
+      if (s.fast != null) action += `<button class="pc-btn pc-fast${s.fast ? ' on' : ''}" title="${s.fast ? 'Superfast is on: the bots play at once. Tap to turn it off' : 'The bots play at once instead of thinking a second or two'}">Superfast${s.fast ? '<span class="fast-on"> on</span>' : ''}</button>`;
       // waiting for house bots to fill the table: start without waiting
       if (s.houseInMs != null) {
         where += ` · house bots sit down in ${Math.ceil(s.houseInMs / 1000)}s`;
@@ -272,13 +362,13 @@ export class PlayView {
         : `<button class="pc-btn pc-refill" disabled>Refill in ${mmss(Math.max(0, this.refillAt - Date.now()))}</button>`;
     }
     const hist = s.history.slice(0, 4).map((h) => `
-      <li><span class="${h.delta >= 0 ? 'pos' : 'neg'}">${h.delta >= 0 ? '+' : ''}${h.delta}</span> ${esc(h.kind === 'double' ? 'doubled' : h.kind === 'bust' ? 'busted' : 'share')} · ${esc(h.detail)}</li>`).join('');
+      <li><span class="${h.delta >= 0 ? 'pos' : 'neg'}">${h.delta >= 0 ? '+' : '−'}${Math.abs(h.delta)} ELO</span> · ${esc(h.kind === 'bust' ? `you ${h.detail}` : h.detail)}</li>`).join('');
     const note = this.note ? `<div class="pc-note ${this.noteCls}">${esc(this.note)}</div>` : '';
     const changed = draw(this.mini ? `
       <div class="pc-mini">
         <span class="oh-stack">${fmt(p.chips)}</span>
         <span class="pc-mini-elo" title="Your ELO rating">${p.elo} <small>ELO</small></span>
-        ${s.seat?.leaving ? '<span class="pc-mini-t">leaving</span>' : s.waitingFor ? '<span class="pc-mini-t">waiting</span>' : ''}
+        ${s.seat?.moving ? '<span class="pc-mini-t">moving</span>' : s.seat?.leaving ? '<span class="pc-mini-t">leaving</span>' : s.waitingFor ? '<span class="pc-mini-t">waiting</span>' : ''}
         ${action}${toggle}
       </div>${note}` + (this.busy ? '<!--busy-->' : '') : `
       <div class="pc-head">
@@ -295,7 +385,7 @@ export class PlayView {
         <p>Your rating moves only when other people sit at your table. House bots never count.</p>
         <p><b>Bust:</b> you lose up to ${s.rules.k} points (more if you were the favourite), shared evenly by the other people; leftover points go to whoever took your chips.</p>
         <p><b>Doubling:</b> each time your stack passes 4,000, 8,000, 16,000… you gain up to ${s.rules.k / 2} points; nobody loses. Each step pays once per buy-in.</p>
-        <p>One person can pass another at most ${s.rules.dailyPairCap} points a day. You get ${Math.round(s.rules.turnMs / 1000)} seconds a move; miss ${s.rules.sitOutAfter} in a row and you are stood up.</p>
+        <p>One person can pass another at most ${s.rules.dailyPairCap} points a day. You get ${Math.round(s.rules.turnMs / 1000)} seconds a move; miss ${s.rules.sitOutAfter} in a row and you are stood up. Alone with the bots you can take your time.</p>
       </details>` + (this.busy ? '<!--busy-->' : ''));
     if (!changed) return;
     c.querySelectorAll<HTMLButtonElement>('button:not(.pc-toggle)').forEach((b) => { if (this.busy) b.disabled = true; });
@@ -312,6 +402,12 @@ export class PlayView {
   private renderBar() {
     const t = this.turn;
     const here = this.active && (!this.watching || this.watching === this.tableId);
+    if (!t) this.bump = undefined;
+    if (here && !t && this.lonely) {
+      this.bar.classList.remove('hidden');
+      this.bar.innerHTML = `<div class="ab-hint">Nobody to play against. Press <b>+ Bot</b> on an empty chair.</div>`;
+      return;
+    }
     // between hands, when you are the only person here: one button starts the next hand
     if (here && !t && this.next) {
       this.bar.classList.remove('hidden');
@@ -324,7 +420,7 @@ export class PlayView {
     if (!show || !t) return;
     const callAll = t.toCall >= t.stack;
     const pot = (frac: number) => {
-      const to = t.bet + t.toCall + Math.round((t.pot + t.toCall) * frac);
+      const to = tidy(t.bet + t.toCall + (t.pot + t.toCall) * frac);
       return Math.max(t.minRaiseTo, Math.min(t.maxRaiseTo, to));
     };
     const verb = t.toCall === 0 ? 'Bet' : 'Raise to';
@@ -370,7 +466,7 @@ export class PlayView {
       </div>
       ${t.canRaise ? `
       <div class="ab-slider">
-        <input type="range" min="0" max="${STEPS}" step="1" value="0">
+        <input type="range" aria-label="Raise to" min="0" max="${STEPS}" step="1" value="0">
         <div class="ab-ticks">${tickHtml}</div>
         <div class="ab-marks">${markHtml}</div>
       </div>` : ''}
@@ -379,12 +475,17 @@ export class PlayView {
     const amt = this.bar.querySelector<HTMLElement>('.ab-amt');
     const range = this.bar.querySelector<HTMLInputElement>('input[type=range]');
     const setTo = (v: number, fromSlider = false) => {
-      this.raiseTo = Math.max(lo, Math.min(hi, Math.round(v)));
+      this.raiseTo = v >= hi ? hi : Math.max(lo, Math.min(hi, tidy(v)));
       if (amt) amt.textContent = this.raiseTo === hi ? `${fmt(this.raiseTo)} (all-in)` : fmt(this.raiseTo);
       if (range && !fromSlider) range.value = String(Math.round(toPos(this.raiseTo)));
     };
     setTo(this.raiseTo);
     range?.addEventListener('input', () => setTo(toAmount(Number(range.value)), true));
+    this.bump = (by) => setTo(this.raiseTo + by);
+    range?.addEventListener('keydown', (e) => {
+      const by = e.key === 'ArrowUp' || e.key === 'ArrowRight' ? 20 : e.key === 'ArrowDown' || e.key === 'ArrowLeft' ? -20 : 0;
+      if (by) { e.preventDefault(); this.bump?.(by); }
+    });
     this.bar.querySelectorAll<HTMLButtonElement>('[data-to]').forEach((b) => b.addEventListener('click', () => setTo(Number(b.dataset.to))));
     this.bar.querySelectorAll<HTMLButtonElement>('[data-a]').forEach((b) =>
       b.addEventListener('click', () => this.act(b.dataset.a!, b.dataset.a === 'raise' ? this.raiseTo : 0)));
@@ -438,7 +539,7 @@ export class PlayView {
     this.busy = true;
     this.bar.querySelectorAll<HTMLButtonElement>('button').forEach((b) => (b.disabled = true));
     try {
-      await api('api/play/move', { body: { action, amount } });
+      await api('api/play/move', { body: { action, amount, handId: t.handId } });
       if (this.turn === t) this.setTurn(undefined);
     } catch (e) {
       const err = this.bar.querySelector('.ab-err');

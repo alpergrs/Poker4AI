@@ -15,11 +15,15 @@
   background: var(--bg);
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; overflow: hidden; }
-#app { height: 100%; display: flex; flex-direction: column; }
+html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; }
+/* (dvh: the part of a phone's screen that is not under the browser's own bars) */
+#app { height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
 button { font: inherit; color: inherit; cursor: pointer; }
 .hidden { display: none !important; }
 .muted { color: var(--muted); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; animation-delay: 0s !important; transition-duration: 0.01ms !important; } }
 
 /* ---------- top bar */
 .topbar { height: 56px; flex: none; display: flex; align-items: center; gap: 28px; padding: 0 20px; background: #0e1118; border-bottom: 1px solid var(--line); position: relative; z-index: 30; }
@@ -56,6 +60,7 @@ main { flex: 1; min-height: 0; position: relative; }
 .stage { flex: 1; position: relative; min-width: 0; overflow: hidden; }
 .stage canvas { display: block; touch-action: none; }
 .feed-status { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); z-index: 3; background: rgba(12, 15, 22, 0.93); border: 1px solid var(--gold); color: var(--text); border-radius: 999px; padding: 6px 14px; font-size: 13px; font-weight: 700; white-space: nowrap; pointer-events: none; }
+.feed-status.wide { white-space: normal; width: min(420px, 90%); border-radius: 14px; text-align: center; line-height: 1.5; }
 .labels { position: absolute; inset: 0; pointer-events: none; }
 
 .seat-label {
@@ -75,7 +80,7 @@ main { flex: 1; min-height: 0; position: relative; }
 .seat-label .sl-timer { height: 4px; margin-top: 3px; background: rgba(255,255,255,0.1); border-radius: 2px; overflow: hidden; visibility: hidden; left: -60px; width: 120px; }
 .seat-label .sl-timer > div { height: 100%; background: var(--green); width: 100%; }
 .seat-label .sl-timer.low > div { background: var(--red); }
-.seat-label.turn .sl-timer { visibility: visible; }
+.seat-label.turn.rush .sl-timer { visibility: visible; }
 .seat-label.turn .sl-bot, .seat-label.turn .sl-owner, .seat-label.turn .sl-stack { border-color: var(--gold); }
 .seat-label.turn .sl-bot { box-shadow: 0 -4px 18px rgba(232, 198, 106, 0.35); }
 .seat-label.winner .sl-bot, .seat-label.winner .sl-owner, .seat-label.winner .sl-stack { border-color: var(--green); }
@@ -137,7 +142,7 @@ main { flex: 1; min-height: 0; position: relative; }
 .showdown { background: rgba(12, 15, 22, 0.9); border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px 9px; min-width: 220px; }
 .showdown.pop { animation: laPop 0.35s cubic-bezier(.2,.8,.3,1.3) both; }
 .sd-title { font-size: 10px; font-weight: 800; letter-spacing: 1px; color: var(--muted); text-transform: uppercase; margin-bottom: 4px; }
-.sd-row { padding: 5px 0; border-top: 1px solid rgba(255, 255, 255, 0.06); }
+.sd-row { padding: 4px 0; border-top: 1px solid rgba(255, 255, 255, 0.06); }
 .sd-row:first-of-type { border-top: 0; }
 .sd-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .sd-name { font-size: 13.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -148,7 +153,7 @@ main { flex: 1; min-height: 0; position: relative; }
 .sd-board .card-txt { background: #fbfaf5; padding: 1px 5px; border-radius: 4px; font-size: 16px; }
 .sd-row.won .sd-name, .sd-row.won .sd-hand { color: var(--green); }
 .sd-row.won .sd-hand { font-weight: 700; }
-@media (max-width: 700px) {
+@media (max-width: 700px) and (min-height: 501px) {
   .side-info { top: 10px; right: 10px; gap: 6px; max-width: 200px; }
   .last-action { min-width: 0; }
   .showdown { min-width: 0; padding: 5px 8px 6px; }
@@ -204,6 +209,7 @@ main { flex: 1; min-height: 0; position: relative; }
 .oh-bot.allin .oh-status { color: #ff8a3d; font-weight: 700; }
 .oh-timer { height: 4px; margin-top: 6px; border-radius: 2px; background: rgba(255,255,255,0.08); overflow: hidden; visibility: hidden; }
 .oh-bot.on-turn .oh-timer { visibility: visible; }
+.oh-bot.on-turn .oh-timer.idle { visibility: hidden; }
 .oh-timer > div { height: 100%; background: var(--gold); }
 
 /* ---------- side panel */
@@ -275,7 +281,7 @@ main { flex: 1; min-height: 0; position: relative; }
 .picker-canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 3; }
 
 /* ---------- narrow screens */
-@media (max-width: 900px) {
+@media (max-width: 900px) and (min-height: 501px) {
   .view-table { flex-direction: column; }
   .stage { flex: none; height: 62%; min-height: 0; }
   .panel { width: auto; flex: 1; border-left: none; border-top: 1px solid var(--line); }
@@ -296,8 +302,8 @@ main { flex: 1; min-height: 0; position: relative; }
   .pd-bio { text-align: left; font-size: 12.5px; margin: 6px 0; min-height: 0; }
   .pd-label { display: none; }
   .pd-swatches { grid-column: 2; }
-  .swatch { width: 26px; height: 26px; }
-  .pd-bot { display: none; }
+  .swatch { width: 30px; height: 30px; }
+  .pd-bot { grid-column: 1 / -1; margin-top: 8px; }
   .primary { grid-column: 1 / -1; margin-top: 10px; padding: 10px; }
   .pd-toast { grid-column: 1 / -1; min-height: 0; margin-top: 4px; }
   .picker-grid-wrap { padding: 14px 14px 30px; }
@@ -339,6 +345,7 @@ main { flex: 1; min-height: 0; position: relative; }
 .account a { color: var(--gold); }
 .small { font-size: 12px; }
 .acc-flash { margin: 14px 0; padding: 10px 14px; border-radius: 10px; background: #1d2433; border: 1px solid var(--line); }
+.acc-flash.bad { border-color: var(--red); }
 .acc-form { margin-top: 22px; padding: 18px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; display: flex; flex-direction: column; gap: 12px; }
 .acc-form label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); font-weight: 600; }
 .acc-form input { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font: inherit; font-size: 15px; }
@@ -364,7 +371,7 @@ main { flex: 1; min-height: 0; position: relative; }
 .secret-box pre { background: #0b0d12; border-radius: 8px; padding: 10px 12px; overflow-x: auto; font-size: 13px; user-select: all; }
 .sb-actions { display: flex; gap: 8px; margin-top: 10px; }
 .pd-save:disabled { opacity: 0.5; cursor: not-allowed; }
-@media (max-width: 700px) {
+@media (max-width: 700px) and (min-height: 501px) {
   .bot-card { grid-template-columns: 1fr; }
   .bc-actions { justify-content: flex-start; }
 }
@@ -373,8 +380,10 @@ main { flex: 1; min-height: 0; position: relative; }
   .topbar { gap: 6px; padding: 0 10px; }
   .brand .brand-text { display: none; }
   nav { gap: 2px; }
-  nav a { padding: 7px 9px; font-size: 13px; }
-  .me { font-size: 13px; gap: 4px; }
+  nav a { padding: 7px 7px; font-size: 13px; }
+  /* (your name is on the Play card; the bar has room for the tabs, Sign out and the sound button) */
+  .me-name { display: none; }
+  .me { font-size: 13px; gap: 4px; min-width: 0; }
   .me .link { padding-left: 4px; font-size: 12px; }
   .me .mock-badge { display: none; }
 }
@@ -434,6 +443,11 @@ main { flex: 1; min-height: 0; position: relative; }
 .ab-secs { font-weight: 800; font-variant-numeric: tabular-nums; }
 .ab-timer { height: 4px; margin: 7px 0 9px; border-radius: 2px; background: rgba(255,255,255,0.08); overflow: hidden; }
 .ab-timer > div { height: 100%; background: var(--gold); }
+.ab-timer.idle { visibility: hidden; }
+.act-bar.hurry { border-color: var(--red); box-shadow: 0 0 28px rgba(255, 90, 95, 0.35); }
+.act-bar.hurry .ab-timer > div { background: var(--red); }
+.act-bar.hurry .ab-secs { color: var(--red); }
+.ab-hint { font-size: 13.5px; line-height: 1.5; text-align: center; padding: 4px 0 2px; }
 .ab-row { display: flex; gap: 8px; }
 .ab-btn { flex: 1; border-radius: 10px; padding: 11px 6px; font-weight: 900; font-size: 14px; border: 1px solid var(--line); background: #1d2433; white-space: nowrap; }
 .ab-btn:disabled, .ab-mark:disabled { opacity: 0.55; cursor: default; }
@@ -454,9 +468,13 @@ main { flex: 1; min-height: 0; position: relative; }
 .seat-label.human .owner-dot { display: none; }
 .seat-label.human .sl-ownername { color: var(--gold); font-weight: 700; }
 
-@media (max-width: 700px) {
+@media (max-width: 700px) and (min-height: 501px) {
   .play-card { left: 8px; top: 8px; width: auto; right: 8px; padding: 9px 11px; }
   .play-card .pc-rules, .play-card .pc-hist { display: none; }
+  .pc-mini { flex-wrap: wrap; gap: 6px 8px; }
+  /* one row: the rating is on the open card, and gold says Superfast is on */
+  .pc-mini:has(.pc-start) .pc-fast, .pc-mini:has(.pc-fast) .pc-mini-elo, .pc-mini .fast-on { display: none; }
+  .pc-mini .pc-btn { padding: 5px 9px; }
   /* on phones the action bar sits at the bottom of the screen, under the hole cards, not over the table */
   .act-bar { position: fixed; left: 6px; right: 6px; bottom: calc(6px + env(safe-area-inset-bottom)); width: auto; }
   .view-table.playing:has(.act-bar:not(.hidden)) .owner-hud { bottom: 170px; }
@@ -485,28 +503,69 @@ main { flex: 1; min-height: 0; position: relative; }
 .showdown { pointer-events: auto; cursor: pointer; }
 /* the board shows under the 3D view already (the board strip): no second copy in the panel */
 .ph-board { display: none; }
-@media (max-width: 700px) {
+@media (max-width: 700px) and (min-height: 501px) {
   /* bottom left: the Play card covers the top, and the hole cards sit below the 3D view on phones */
   .pov-bar { left: 8px; top: auto; bottom: 8px; gap: 6px; }
   .pov-btn { padding: 6px 10px; font-size: 12px; }
   .follow-btn { padding: 5px 9px; font-size: 11.5px; }
 }
 .rail-label { position: absolute; left: 0; top: 0; font-size: 10.5px; font-weight: 700; color: #d8d4c8; background: rgba(12, 15, 22, 0.7); border-radius: 6px; padding: 1px 6px; white-space: nowrap; pointer-events: none; }
-/* the Play card sits top right: the last move and showdown go below it */
-.view-table.playing .side-info { top: max(30%, 250px); }
-/* with the Play card folded to one line there is room higher up */
-@media (min-width: 701px) { .view-table.playing:has(.play-card.mini) .side-info { top: 120px; } }
+/* the Play card sits top right: the last move and showdown go right below it; a showdown too long to
+   end above the action bar goes bottom left (both are measured, see measureObstacles in tableView.ts) */
+.view-table.playing .side-info { top: calc(var(--info-top, 120px) + 12px); }
+.sd-none .showdown { visibility: hidden; }
+.sd-left .showdown { position: fixed; left: 14px; bottom: 14px; }
+/* there a shown hand takes one line: name, what it made, cards */
+.view-table.playing .sd-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.view-table.playing .sd-top { display: contents; }
+.view-table.playing .sd-name { flex: none; max-width: 92px; }
+.view-table.playing .sd-hand { order: 1; flex: 1; margin: 0; text-align: right; white-space: nowrap; }
+.view-table.playing .sd-cards { order: 2; }
+.view-table.playing .sd-cards .card-txt, .view-table.playing .sd-board .card-txt { font-size: 14px; }
 /* computers, Play screen: your cards and the board bottom right (left of the 340px side panel),
    the action bar right above them */
-@media (min-width: 701px) {
+@media (min-width: 901px) and (min-height: 501px) {
   .view-table.playing .owner-hud { left: auto; right: calc(340px + 16px); transform: none; }
   .view-table.playing .act-bar { bottom: 246px; }
-  /* in your own view (V): at the bottom, ending just left of your cards */
-  .view-table.playing:has(.pov-btn.on) .act-bar { bottom: 16px; right: 48%; }
+  /* in your own view (V): at the bottom, ending just left of your cards; above them where the
+     window is too narrow for that */
+  .view-table.playing:has(.pov-btn.on) .act-bar { bottom: 16px; right: auto; left: max(8px, calc(var(--held-left, 55%) - 372px)); }
+  .view-table.playing:has(.pov-btn.on) .held-tight .act-bar { left: 14px; bottom: calc(var(--held-top, 40%) + 14px); }
 }
-@media (max-width: 700px) {
-  .view-table.playing .side-info { top: 54px; }
+@media (max-width: 700px) and (min-height: 501px) {
+  .view-table.playing .side-info { top: calc(var(--info-top, 46px) + 6px); }
 }
+/* a phone turned sideways: the table takes the whole screen, your cards bottom left, the action bar
+   bottom right (portrait rules would leave no room for the buttons) */
+@media (max-height: 500px) {
+  .topbar { height: 42px; }
+  .view-table { flex-direction: row; }
+  .view-table .stage { flex: 1; height: 100%; }
+  .view-table .panel { display: none; }
+  .view-table .owner-hud, .view-table.playing .owner-hud { position: absolute; left: 8px; right: auto; bottom: 6px; transform: none; flex-wrap: nowrap; align-items: flex-end; gap: 6px; padding: 0; background: none; border: none; }
+  .owner-hud .board-strip { order: 1; flex-basis: auto; display: block; padding: 5px 8px; background: rgba(10, 12, 18, 0.86); border: 1px solid var(--line); }
+  .bs-title { display: none; }
+  .bs-cards { margin: 0 0 2px; gap: 3px; }
+  .bs-cards .midcard { width: 28px; height: 39px; border-radius: 4px; }
+  .bs-cards .mc-rank, .bs-cards .mc-suit { font-size: 14px; }
+  .oh-bot { min-width: 0; padding: 5px 8px; }
+  .oh-head, .oh-timer { display: none; }
+  .oh-cards { gap: 5px; margin: 2px 0 3px; }
+  .bigcard { width: 42px; height: 59px; border-radius: 6px; }
+  .bc-corner { font-size: 12px; top: 3px; left: 4px; }
+  .bc-corner.bc-flip { bottom: 3px; right: 4px; }
+  .bc-suit { font-size: 24px; }
+  .oh-hand { font-size: 11px; min-height: 13px; }
+  .oh-status { font-size: 10px; min-height: 12px; }
+  .view-table.playing .act-bar { right: 8px; left: auto; bottom: 6px; width: 300px; padding: 7px 9px 8px; }
+  .ab-btn { padding: 9px 4px; font-size: 13px; }
+  .ab-timer { margin: 4px 0 6px; }
+  .view-table.playing .side-info { max-width: 220px; }
+  .la-text { font-size: 22px; }
+  .la-bot { font-size: 11px; }
+}
+/* fingers need more to hit than a mouse */
+@media (pointer: coarse) { .sl-kick { width: 26px; height: 26px; font-size: 13px; } }
 
 /* the Play screen: one-line seat plates (name and chips; a move shows in place of the chips for a moment), none for you */
 .seat-label .sl-pill { display: none; }
@@ -521,7 +580,8 @@ main { flex: 1; min-height: 0; position: relative; }
 .sl-kick, .sl-add { display: none; pointer-events: auto; cursor: pointer; font-weight: 800; }
 .sl-kick { width: 20px; height: 20px; margin-right: -5px; border-radius: 50%; border: none; background: rgba(229, 72, 77, 0.22); color: #ffb3b5; font-size: 11px; align-items: center; justify-content: center; padding: 0; }
 .sl-add { border: none; background: none; color: var(--gold); font-size: inherit; padding: 0; }
-.labels.hosting .seat-label:not(.empty):not(.human) .sl-kick { display: inline-flex; }
+.labels.hosting .seat-label:not(.empty):not(.human):not(.leaving) .sl-kick { display: inline-flex; }
+.view-table.playing .seat-label.leaving .sl-pname { text-decoration: line-through; opacity: 0.7; }
 .labels.hosting .seat-label.empty .sl-add { display: inline; }
 .labels.hosting .seat-label.empty .sl-pname { display: none; }
 .labels.hosting .seat-label.empty { opacity: 1; }
@@ -536,6 +596,6 @@ main { flex: 1; min-height: 0; position: relative; }
 .sl-pact.win, .sl-pact.ok { color: var(--green); }
 .sl-pact.bad { color: var(--red); }
 .sl-pact.info { color: var(--blue); }
-@media (max-width: 900px) {
+@media (max-width: 900px) and (min-height: 501px) {
   .view-table.playing .seat-label .sl-pill { font-size: 11px; padding: 3px 8px; max-width: 130px; }
 }

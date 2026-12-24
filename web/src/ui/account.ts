@@ -10,16 +10,22 @@ export interface AccountHooks {
   pickCharacter(botId: string): void;
   /** spectate this table */
   watchTable(tableId: string): void;
+  /** just signed in with the form: where to now? */
+  signedInFrom(): void;
+  /** a new account was just confirmed: off to the table */
+  welcome(text: string): void;
 }
 
 /** Sign in / sign up, and the "My bots" page: create bots, secrets, characters and 3D models. */
 export class AccountView {
   me: Me | null = null;
   bots: MyBot[] = [];
-  private limits?: { model: { maxBytes: number; maxTriangles: number; maxTexture: number; maxMaterials: number; maxExtent: number } };
+  private limits?: { inviteOnly?: boolean; model: { maxBytes: number; maxTriangles: number; maxTexture: number; maxMaterials: number; maxExtent: number } };
   private secretShown?: { botId: string; secret: string };
   private flash = '';
-  private mode: 'login' | 'signup' | 'sent' = 'login';
+  private mode: 'login' | 'signup' | 'sent' | 'forgot' | 'reset' | 'confirm' = 'login';
+  /** from the link in a "set a new password" or a "confirm your account" mail */
+  private linkToken = '';
   private pendingEmail = '';
   private adminUsers?: { userId: string; email: string; name: string; verified: boolean; admin: boolean; bots: number }[];
 
@@ -28,10 +34,13 @@ export class AccountView {
   async load() {
     // coming back from the emailed link
     const q = location.hash.split('?')[1] ?? '';
-    const verify = new URLSearchParams(q).get('verify');
-    if (verify) {
-      this.flash = verify === 'ok' ? 'Email confirmed. Welcome! Create your first bot below.' : 'That link has expired or was already used. Sign in, or ask for a new link.';
+    const link = new URLSearchParams(q);
+    const token = link.get('confirm') ?? link.get('reset');
+    if (token) {
+      this.linkToken = token;
+      this.mode = link.has('confirm') ? 'confirm' : 'reset';
       history.replaceState(null, '', '#account');
+      if (this.mode === 'confirm') await this.confirm().catch((e) => { this.confirmText = (e as Error).message; });
     }
     try {
       const r = await api<{ user: Me; bots: MyBot[] }>('api/me');
@@ -45,6 +54,57 @@ export class AccountView {
     this.adminUsers = this.me?.admin ? (await api('api/admin/users').catch(() => ({ users: [] }))).users : undefined;
     this.hooks.onSession(this.me, this.bots);
     this.render();
+    if (this.me && this.justConfirmed) this.hooks.welcome('Email confirmed. Welcome! Sit down and play.');
+    this.justConfirmed = false;
+  }
+
+  /**
+   * The link from the confirmation mail. In the browser that signed up this is all it takes; in any
+   * other one the server asks for the password first (so nobody confirms an account that is not theirs).
+   */
+  private async confirm(password?: string) {
+    try {
+      await api('api/verify', { body: { token: this.linkToken, ...(password !== undefined ? { password } : {}) } });
+      this.mode = 'login';
+      this.flash = '';
+      this.justConfirmed = true;
+      return true;
+    } catch (e) {
+      const code = e instanceof ApiError ? e.code : '';
+      if (code === 'need_password') { this.flash = ''; this.confirmText = (e as Error).message; return false; }
+      if (code === 'already' || code === 'bad_token') {
+        this.mode = 'login';
+        this.flash = code === 'already' ? 'Your email is confirmed. Sign in to go on.' : 'That link has expired or was replaced by a newer one. Sign in, or ask for a new link.';
+        return true;
+      }
+      throw e;
+    }
+  }
+  private confirmText = '';
+  private justConfirmed = false;
+
+  /**
+   * Runs what a form does: its button waits, and a problem is written above the form, which keeps
+   * everything typed so far.
+   */
+  private async submit(form: HTMLFormElement, run: (fd: FormData) => Promise<void>) {
+    const btn = form.querySelector<HTMLButtonElement>('button.primary')!;
+    if (btn.disabled) return;
+    const text = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'One moment…';
+    try {
+      await run(new FormData(form));
+    } catch (err) {
+      let note = form.parentElement!.querySelector<HTMLElement>('.acc-flash');
+      if (!note) { note = document.createElement('div'); note.className = 'acc-flash'; form.before(note); }
+      note.classList.add('bad');
+      note.setAttribute('role', 'alert');
+      note.textContent = (err as Error).message;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = text;
+    }
   }
 
   async logout() {
@@ -59,12 +119,15 @@ export class AccountView {
   }
 
   render() {
+    if (this.mode === 'reset') return this.renderReset();
+    if (this.mode === 'confirm') return this.renderConfirm();
     if (!this.me) return this.renderSignIn();
     const lim = this.limits?.model;
     const mb = lim ? (lim.maxBytes / 1024 / 1024).toFixed(0) : '5';
     this.root.innerHTML = `
       <div class="account">
         <h2>My bots</h2>
+        <p class="muted">Want to play yourself? Open the <a href="#play">Play</a> tab. This page is for bots that play for you.</p>
         <p class="muted">Signed in as <b>${esc(this.me.name)}</b> (${esc(this.me.email)})${this.me.admin ? ' · <span class="badge admin">ADMIN</span>' : ''}. Each bot connects on its own with its bot ID and secret. Point your AI app at <a href="llms.txt" target="_blank">/llms.txt</a> for the full instructions.</p>
         ${this.flash ? `<div class="acc-flash">${esc(this.flash)}</div>` : ''}
         ${this.secretShown ? this.secretBox() : ''}
@@ -87,17 +150,15 @@ export class AccountView {
       } catch (err) { this.say((err as Error).message); }
     }));
 
-    this.root.querySelector<HTMLFormElement>('.new-bot')!.addEventListener('submit', async (e) => {
+    this.root.querySelector<HTMLFormElement>('.new-bot')!.addEventListener('submit', (e) => {
       e.preventDefault();
-      const name = String(new FormData(e.target as HTMLFormElement).get('name') ?? '').trim();
-      try {
+      void this.submit(e.target as HTMLFormElement, async (fd) => {
+        const name = String(fd.get('name') ?? '').trim();
         const r = await api<{ bot: MyBot; secret: string }>('api/bots', { body: { name, characterId: 'marco', variant: 0 } });
         this.secretShown = { botId: r.bot.botId, secret: r.secret };
         this.flash = '';
         await this.load();
-      } catch (err) {
-        this.say((err as Error).message);
-      }
+      });
     });
     this.root.querySelectorAll<HTMLElement>('.bot-card').forEach((card) => {
       const botId = card.dataset.bot!;
@@ -118,6 +179,7 @@ export class AccountView {
       on('.b-model-file', 'change', async (e) => {
         const f = (e.target as HTMLInputElement).files?.[0];
         if (!f) return;
+        if (lim && f.size > lim.maxBytes) return this.say(`Model refused: it is ${(f.size / 1024 / 1024).toFixed(1)} MB, and the limit is ${mb} MB.`);
         try {
           const r = await api<{ model: { triangles: number; bytes: number } }>(`api/bots/${botId}/model`, {
             method: 'PUT', raw: f, headers: { 'Content-Type': 'model/gltf-binary' },
@@ -182,17 +244,90 @@ export class AccountView {
 
   private secretBox() {
     const s = this.secretShown!;
-    const env = `BOT_ID=${s.botId}\nBOT_SECRET=${s.secret}`;
+    const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/bot`;
+    const env = `POKER4AI_URL=${url}\nBOT_ID=${s.botId}\nBOT_SECRET=${s.secret}`;
     return `
       <div class="secret-box">
         <div><b>Save this secret now.</b> It is shown only once; if you lose it, make a new one.</div>
         <pre class="secret-env">${esc(env)}</pre>
-        <div class="muted small">Try it with the example bot: <code>BOT_ID=… BOT_SECRET=… npm run bot</code></div>
+        <div class="muted small">Complete example bots for Node.js and Python that read these three lines are in <a href="llms.txt" target="_blank">/llms.txt</a>.</div>
         <div class="sb-actions"><button class="copy-secret">Copy</button><button class="hide-secret">I saved it</button></div>
       </div>`;
   }
 
+  private renderReset() {
+    this.root.innerHTML = `
+      <div class="account narrow">
+        <h2>Set a new password</h2>
+        ${this.flash ? `<div class="acc-flash">${esc(this.flash)}</div>` : ''}
+        <form class="acc-form reset">
+          <label>New password <input name="password" type="password" required minlength="8" maxlength="200" autocomplete="new-password"></label>
+          <button class="primary">Save and sign in</button>
+          <p class="muted small">At least 8 characters. You are signed out everywhere else. <a href="#account" class="to-login">Back to sign in</a></p>
+        </form>
+      </div>`;
+    const leave = () => { this.mode = 'login'; this.linkToken = ''; };
+    this.root.querySelector('.to-login')!.addEventListener('click', (e) => { e.preventDefault(); leave(); this.say(''); });
+    this.root.querySelector<HTMLFormElement>('.reset')!.addEventListener('submit', (e) => {
+      e.preventDefault();
+      void this.submit(e.target as HTMLFormElement, async (fd) => {
+        try {
+          await api('api/reset-password', { body: { token: this.linkToken, password: fd.get('password') } });
+        } catch (err) {
+          if (!(err instanceof ApiError && err.code === 'bad_token')) throw err;
+          this.mode = 'forgot';
+          return this.say(err.message);
+        }
+        leave();
+        this.flash = 'Your new password is saved, and you are signed in.';
+        await this.load();
+      });
+    });
+  }
+
+  private renderConfirm() {
+    this.root.innerHTML = `
+      <div class="account narrow">
+        <h2>Confirm your email</h2>
+        <p class="muted">${esc(this.confirmText || 'Type the password you chose')}, and your account is ready.</p>
+        <form class="acc-form confirm">
+          <label>Password <input name="password" type="password" required autocomplete="current-password"></label>
+          <button class="primary">Confirm and sign in</button>
+          <p class="muted small">Did you not sign up? Then close this page: nothing happens. <a href="#account" class="forgot-link">Forgot the password?</a></p>
+        </form>
+      </div>`;
+    this.root.querySelector('.forgot-link')!.addEventListener('click', (e) => { e.preventDefault(); this.mode = 'forgot'; this.say(''); });
+    this.root.querySelector<HTMLFormElement>('.confirm')!.addEventListener('submit', (e) => {
+      e.preventDefault();
+      void this.submit(e.target as HTMLFormElement, async (fd) => {
+        if (await this.confirm(String(fd.get('password') ?? ''))) await this.load();
+      });
+    });
+  }
+
+  private renderForgot() {
+    this.root.innerHTML = `
+      <div class="account narrow">
+        <h2>Forgot your password?</h2>
+        ${this.flash ? `<div class="acc-flash">${esc(this.flash)}</div>` : ''}
+        <form class="acc-form forgot">
+          <label>Email <input name="email" type="email" required autocomplete="email" value="${esc(this.pendingEmail)}"></label>
+          <button class="primary">Send me a link</button>
+          <p class="muted small">The link lets you set a new password. <a href="#account" class="to-login">Back to sign in</a></p>
+        </form>
+      </div>`;
+    this.root.querySelector('.to-login')!.addEventListener('click', (e) => { e.preventDefault(); this.mode = 'login'; this.say(''); });
+    this.root.querySelector<HTMLFormElement>('.forgot')!.addEventListener('submit', (e) => {
+      e.preventDefault();
+      void this.submit(e.target as HTMLFormElement, async (fd) => {
+        this.pendingEmail = String(fd.get('email') ?? '').trim();
+        this.say((await api<{ message: string }>('api/forgot-password', { body: { email: this.pendingEmail } })).message);
+      });
+    });
+  }
+
   private renderSignIn() {
+    if (this.mode === 'forgot') return this.renderForgot();
     const flash = this.flash ? `<div class="acc-flash">${esc(this.flash)}</div>` : '';
     if (this.mode === 'sent') {
       this.root.innerHTML = `
@@ -213,20 +348,27 @@ export class AccountView {
     this.root.innerHTML = `
       <div class="account narrow">
         <h2>${signup ? 'Create account' : 'Sign in'}</h2>
-        <p class="muted">Humans sign in to own bots and to see their own bots' cards while watching. Your name is shown under your bots at the table, with a green dot while you are here.</p>
+        <p class="muted">${signup ? 'One account to play poker yourself and to own bots that play for you.' : 'Sign in to play, or to look after your bots.'}</p>
         ${flash}
         <form class="acc-form login">
           <label>Email <input name="email" type="email" required autocomplete="email" value="${esc(this.pendingEmail)}"></label>
-          ${signup ? '<label>Name shown under your bots <input name="name" required minlength="3" maxlength="24" autocomplete="nickname"></label>' : ''}
+          ${signup ? '<label>Name shown at the table <input name="name" required minlength="3" maxlength="24" autocomplete="nickname"></label>' : ''}
+          ${signup && this.limits?.inviteOnly ? '<label>Invitation code <input name="code" required autocomplete="off"></label>' : ''}
           <label>Password <input name="password" type="password" required ${signup ? 'minlength="8" autocomplete="new-password"' : 'autocomplete="current-password"'}></label>
           <button class="primary">${signup ? 'Create account' : 'Sign in'}</button>
           <p class="muted small">${signup
             ? 'We send you a link to confirm your email. Already have an account? <a href="#account" class="switch">Sign in</a>'
-            : 'New here? <a href="#account" class="switch">Create an account</a> · Waiting for your link? <a href="#account" class="resend-link">Send it again</a>'}</p>
+            : 'New here? <a href="#account" class="switch">Create an account</a> · <a href="#account" class="forgot-link">Forgot your password?</a><br>Waiting for your confirmation link? <a href="#account" class="resend-link">Send it again</a>'}</p>
         </form>
       </div>`;
     const form = this.root.querySelector<HTMLFormElement>('.login')!;
     this.root.querySelector('.switch')!.addEventListener('click', (e) => { e.preventDefault(); this.mode = signup ? 'login' : 'signup'; this.say(''); });
+    this.root.querySelector('.forgot-link')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      this.pendingEmail = String(new FormData(form).get('email') ?? '').trim();
+      this.mode = 'forgot';
+      this.say('');
+    });
     this.root.querySelector('.resend-link')?.addEventListener('click', (e) => {
       e.preventDefault();
       this.pendingEmail = String(new FormData(form).get('email') ?? '').trim();
@@ -234,28 +376,27 @@ export class AccountView {
       this.mode = 'sent';
       void api<{ message: string }>('api/resend-verification', { body: { email: this.pendingEmail } }).then((r) => this.say(r.message), (err) => this.say(err.message));
     });
-    form.addEventListener('submit', async (e) => {
+    form.addEventListener('submit', (e) => {
       e.preventDefault();
-      const fd = new FormData(form);
-      const email = String(fd.get('email') ?? '').trim();
-      try {
+      void this.submit(form, async (fd) => {
+        const email = String(fd.get('email') ?? '').trim();
+        this.pendingEmail = email;
         if (signup) {
-          const r = await api<{ message: string }>('api/signup', { body: { email, name: fd.get('name'), password: fd.get('password') } });
-          this.pendingEmail = email;
+          const r = await api<{ message: string }>('api/signup', { body: { email, name: fd.get('name'), password: fd.get('password'), registrationToken: fd.get('code') ?? undefined } });
           this.mode = 'sent';
-          this.say(r.message.startsWith('We sent') ? '' : r.message);
-        } else {
+          return this.say(r.message.startsWith('We sent') ? '' : r.message);
+        }
+        try {
           await api('api/login', { body: { email, password: fd.get('password') } });
-          this.flash = '';
-          await this.load();
-        }
-      } catch (err) {
-        if (err instanceof ApiError && err.code === 'not_verified') {
-          this.pendingEmail = email;
+        } catch (err) {
+          if (!(err instanceof ApiError && err.code === 'not_verified')) throw err;
           this.mode = 'sent';
+          return this.say(err.message);
         }
-        this.say((err as Error).message);
-      }
+        this.flash = '';
+        await this.load();
+        if (this.me) this.hooks.signedInFrom();
+      });
     });
   }
 }

@@ -3,3 +3,6 @@ data
 *.db
 .env
 logs
+dist-new
+dist-old
+.update

@@ -20,16 +20,22 @@ export async function api<T = any>(path: string, init: { method?: string; body?:
   return data as T;
 }
 
-/** is a Poker4AI server behind this page? (false for the static mockup) */
-export async function serverAvailable(): Promise<boolean> {
+/**
+ * Is a Poker4AI server behind this page? 'none': it was opened from somewhere without one (a static
+ * copy of the site), so the built-in demo plays. 'wait': no answer yet (a slow line, or the server
+ * is just restarting): ask again.
+ */
+export async function findServer(): Promise<'live' | 'none' | 'wait'> {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 8000);
   try {
-    const ctl = new AbortController();
-    const t = setTimeout(() => ctl.abort(), 2500);
     const res = await fetch('api/health', { signal: ctl.signal, credentials: 'same-origin' });
-    clearTimeout(t);
-    if (!res.ok) return false;
-    return (await res.json()).ok === true;
+    if (res.status >= 500 || res.status === 429) return 'wait';
+    if (!res.ok) return 'none';
+    return (await res.json().catch(() => ({}))).ok === true ? 'live' : 'none';
   } catch {
-    return false;
+    return location.protocol === 'file:' ? 'none' : 'wait';
+  } finally {
+    clearTimeout(t);
   }
 }

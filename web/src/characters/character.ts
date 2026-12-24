@@ -66,6 +66,11 @@ export class Character {
     this.pose = { ...(seated ? SEATED.idle : STANDING_IDLE) };
   }
 
+  /** free the shapes on the graphics card (the materials are shared by all characters) */
+  dispose() {
+    this.object.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
+  }
+
   /** persistent mood (idle / thinking / fold / sleep) */
   setBase(m: Mood) { this.base = m; }
   /** short reaction (act / win) that falls back to the base mood */

@@ -117,7 +117,10 @@ export function flagMaterial(name: string, vertical = false) {
   return m;
 }
 
+const plaidCache = new Map<number, THREE.MeshStandardMaterial>();
 export function plaidMaterial(color: number) {
+  const have = plaidCache.get(color);
+  if (have) return have;
   const [c, ctx] = canvas(64, 64);
   const base = new THREE.Color(color);
   ctx.fillStyle = '#' + base.getHexString();
@@ -130,7 +133,9 @@ export function plaidMaterial(color: number) {
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.repeat.set(2, 2);
   t.magFilter = THREE.NearestFilter;
-  return new THREE.MeshStandardMaterial({ map: t, roughness: 0.9, flatShading: true });
+  const m = new THREE.MeshStandardMaterial({ map: t, roughness: 0.9, flatShading: true });
+  plaidCache.set(color, m);
+  return m;
 }
 
 export function dealerButtonMaterials() {
@@ -173,7 +178,7 @@ export function feltTexture() {
   ctx.textAlign = 'center';
   ctx.fillText('POKER4AI', 512, 440);
   ctx.font = '22px Georgia, serif';
-  ctx.fillText('NO LIMIT TEXAS HOLD’EM · BOTS ONLY', 512, 474);
+  ctx.fillText('NO LIMIT TEXAS HOLD’EM', 512, 474);
   return tex(c);
 }
 

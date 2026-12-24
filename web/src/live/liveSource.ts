@@ -1,6 +1,12 @@
 import type { DataSource, LeaderRow, TableSummary, WatchEvent } from '../../../shared/protocol';
 import { api } from './api';
 
+/** deadlines come in the server's clock; this computer's may be minutes off, so count from now */
+export function localDeadlines(ev: { type?: string; deadline?: number; leftMs?: number } | WatchEvent) {
+  const t = ev.type === 'table_state' ? (ev as Extract<WatchEvent, { type: 'table_state' }>).hand?.turn : (ev as { deadline?: number; leftMs?: number });
+  if (t && t.leftMs !== undefined && t.deadline !== undefined) t.deadline = Date.now() + t.leftMs;
+}
+
 /**
  * Spectator feed from the real server, with automatic reconnect: WS /watch, or the same events as
  * Server-Sent Events from /watch/stream when the WebSocket cannot get through (an antivirus web
@@ -31,10 +37,18 @@ export class LiveSource implements DataSource {
 
   start() { this.connect(); }
 
+  private paused = false;
+  /** let go of the feed while nobody looks (a hidden tab), and pick it up again */
+  pause(on: boolean) {
+    if (on === this.paused) return;
+    this.paused = on;
+    if (on) this.drop(); else this.connect();
+  }
+
   /** reconnect, e.g. after signing in or out, so the server sees the new session */
   restart() {
     this.drop();
-    this.connect();
+    if (!this.paused) this.connect();
   }
 
   watch(tableId: string) {
@@ -45,6 +59,7 @@ export class LiveSource implements DataSource {
 
   private emit(data: string) {
     const ev = JSON.parse(data) as WatchEvent;
+    localDeadlines(ev);
     if (ev.type === 'table_state') this.tableId = ev.tableId;
     for (const s of this.subs) s(ev);
   }
@@ -60,7 +75,8 @@ export class LiveSource implements DataSource {
 
   private connect() {
     if (this.mode === 'sse') return this.connectStream();
-    const url = new URL(`watch?table=${encodeURIComponent(this.tableId)}`, location.href);
+    const asked = this.tableId;
+    const url = new URL(`watch?table=${encodeURIComponent(asked)}`, location.href);
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = new WebSocket(url);
     this.ws = ws;
@@ -73,6 +89,8 @@ export class LiveSource implements DataSource {
       this.retry = 0;
       this.failedOpens = 0;
       this.wsWorked = true;
+      // another table was chosen while the line was opening
+      if (this.tableId !== asked) ws.send(JSON.stringify({ type: 'watch', tableId: this.tableId }));
       this.onStatus?.(true);
     };
     ws.onmessage = (m) => this.emit(m.data);
@@ -86,7 +104,7 @@ export class LiveSource implements DataSource {
         return this.connectStream();
       }
       const wait = Math.min(10000, 500 * 2 ** this.retry++);
-      setTimeout(() => { if (!this.ws && !this.es) this.connect(); }, wait);
+      setTimeout(() => { if (!this.ws && !this.es && !this.paused) this.connect(); }, wait);
     };
   }
 
@@ -102,7 +120,7 @@ export class LiveSource implements DataSource {
       if (es.readyState === EventSource.CLOSED) {
         this.es = undefined;
         const wait = Math.min(10000, 500 * 2 ** this.retry++);
-        setTimeout(() => { if (!this.ws && !this.es) this.connect(); }, wait);
+        setTimeout(() => { if (!this.ws && !this.es && !this.paused) this.connect(); }, wait);
       }
     };
   }

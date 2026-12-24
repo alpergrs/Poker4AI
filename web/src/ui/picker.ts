@@ -31,7 +31,8 @@ function makeScene() {
 
 /** Character gallery: one WebGL canvas renders every preview via scissor rects. */
 export class Picker {
-  private renderer: THREE.WebGLRenderer;
+  /** made when the page is opened for the first time: 20 characters are a lot of work for a phone */
+  private renderer?: THREE.WebGLRenderer;
   private views: View[] = [];
   private detail!: View;
   private scroller: HTMLElement;
@@ -46,8 +47,8 @@ export class Picker {
     root.innerHTML = `
       <div class="picker">
         <div class="picker-grid-wrap">
-          <h2>Choose your bot's character</h2>
-          <p class="muted">Every bot sits at the table as one of these characters. Pick one and a colour, then save it to your bot.</p>
+          <h2>Choose a character</h2>
+          <p class="muted">You and your bots sit at the table as one of these. Pick one and a colour, then save it.</p>
           <div class="picker-grid"></div>
         </div>
         <aside class="picker-detail">
@@ -57,20 +58,14 @@ export class Picker {
           <p class="pd-bio"></p>
           <div class="pd-label">Colour</div>
           <div class="pd-swatches"></div>
-          <div class="pd-label">Bot</div>
-          <select class="pd-bot"><option value="b0">AlperBot</option></select>
-          <button class="primary pd-save">Use for my bot</button>
+          <div class="pd-label">For</div>
+          <select class="pd-bot" aria-label="Who plays with it"></select>
+          <button class="primary pd-save">Use this character</button>
           <div class="pd-toast"></div>
         </aside>
       </div>
       <canvas class="picker-canvas"></canvas>`;
     this.scroller = root.querySelector('.picker-grid-wrap')!;
-    const canvas = root.querySelector<HTMLCanvasElement>('.picker-canvas')!;
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    this.renderer.setClearColor(0x000000, 0);
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-
     const grid = root.querySelector<HTMLElement>('.picker-grid')!;
     for (const def of CHARACTERS) {
       const item = document.createElement('button');
@@ -79,13 +74,11 @@ export class Picker {
       item.innerHTML = `<div class="pi-view"></div><div class="pi-name">${def.name}</div><div class="pi-tags">${charTags(def).map((t) => `<span class="tag ${t.toLowerCase()}">${t}</span>`).join('')}</div>`;
       item.addEventListener('click', () => this.select(def.id, def.id === this.selected.id ? this.selected.variant : 0));
       grid.appendChild(item);
-      this.views.push(this.makeView(item.querySelector('.pi-view')!, def, 0, 4.3));
     }
     const dv = root.querySelector<HTMLElement>('.pd-view')!;
-    this.detail = this.makeView(dv, CHARACTERS[0], 0, 4.4);
     dv.addEventListener('pointerdown', (e) => { this.dragging = true; this.dragX = e.clientX; dv.setPointerCapture(e.pointerId); });
     dv.addEventListener('pointermove', (e) => {
-      if (!this.dragging) return;
+      if (!this.dragging || !this.renderer) return;
       this.detail.spin += (e.clientX - this.dragX) * 0.012;
       this.dragX = e.clientX;
     });
@@ -108,6 +101,17 @@ export class Picker {
     });
 
     this.select(this.selected.id, this.selected.variant);
+  }
+
+  private build() {
+    const canvas = this.root.querySelector<HTMLCanvasElement>('.picker-canvas')!;
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setClearColor(0x000000, 0);
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    for (const def of CHARACTERS) this.views.push(this.makeView(this.root.querySelector(`.pick-item[data-id="${def.id}"] .pi-view`)!, def, 0, 4.3));
+    this.detail = this.makeView(this.root.querySelector<HTMLElement>('.pd-view')!, CHARACTERS[0], 0, 4.4);
+    this.select(this.selected.id, this.selected.variant);
     this.renderer.setAnimationLoop(() => this.frame());
   }
 
@@ -123,20 +127,24 @@ export class Picker {
 
   private setViewCharacter(v: View, def: CharDef, variant: number) {
     v.scene.remove(v.character.object);
+    v.character.dispose();
     v.character = new Character(def.id, variant, false);
     v.def = def;
     v.scene.add(v.character.object);
   }
 
   private select(id: string, variant: number) {
-    const def = CHARACTERS.find((c) => c.id === id)!;
+    const def = CHARACTERS.find((c) => c.id === id) ?? CHARACTERS[0];
+    id = def.id;
     this.selected = { id, variant };
-    this.setViewCharacter(this.detail, def, variant);
-    this.detail.t = 0;
-    this.detail.spin = 0;
-    this.detail.character.react('win', 1.5);
-    const gv = this.views.find((v) => v.def.id === id)!;
-    this.setViewCharacter(gv, def, variant);
+    if (this.renderer) {
+      this.setViewCharacter(this.detail, def, variant);
+      this.detail.t = 0;
+      this.detail.spin = 0;
+      this.detail.character.react('win', 1.5);
+      const gv = this.views.find((v) => v.def.id === id)!;
+      this.setViewCharacter(gv, def, variant);
+    }
     this.root.querySelectorAll<HTMLElement>('.pick-item').forEach((el) => el.classList.toggle('selected', el.dataset.id === id));
     this.root.querySelector('.pd-name')!.textContent = def.name;
     this.root.querySelector('.pd-tags')!.innerHTML = charTags(def).map((t) => `<span class="tag ${t.toLowerCase()}">${t}</span>`).join('');
@@ -153,7 +161,7 @@ export class Picker {
     });
   }
 
-  private bots: PickerBot[] = [{ botId: 'b0', name: 'AlperBot', characterId: '', variant: 0 }];
+  private bots: PickerBot[] = [];
 
   /** the signed-in owner's bots; the character is saved to the chosen one */
   setBots(bots: PickerBot[], selected?: string) {
@@ -162,7 +170,7 @@ export class Picker {
     const save = this.root.querySelector<HTMLButtonElement>('.pd-save')!;
     sel.innerHTML = bots.length
       ? bots.map((b) => `<option value="${b.botId}">${b.name.replace(/[<>&"]/g, '')}${b.modelUrl ? ' (custom model)' : ''}</option>`).join('')
-      : '<option value="">Sign in and create a bot first</option>';
+      : '<option value="">Sign in first</option>';
     sel.disabled = !bots.length;
     save.disabled = !bots.length;
     const b = bots.find((x) => x.botId === selected) ?? bots[0];
@@ -174,13 +182,14 @@ export class Picker {
 
   setActive(a: boolean) {
     this.active = a;
+    if (a && !this.renderer) this.build();
   }
 
   private frame() {
     const now = performance.now();
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
-    if (!this.active) return;
+    if (!this.active || !this.renderer) return;
     const canvas = this.renderer.domElement;
     const W = canvas.clientWidth;
     const H = canvas.clientHeight;
