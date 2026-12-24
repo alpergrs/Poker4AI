@@ -1597,20 +1597,23 @@ export class TableView {
     const card = this.container.querySelector('.play-card')?.getBoundingClientRect();
     const bar = this.container.querySelector('.act-bar')?.getBoundingClientRect();
     const hud = this.container.closest('.view-table')?.querySelector('.owner-hud')?.getBoundingClientRect();
-    const floor = [bar, hud].filter((r) => r && r.height && r.right > c.right - 320 && r.top < c.bottom).map((r) => r!.top - c.top);
+    // (a phone turned sideways has your cards at the bottom left, out of the way)
+    const low = window.innerHeight <= 500;
+    const floor = [bar, low ? undefined : hud].filter((r) => r && r.height && r.right > c.right - 320 && r.top < c.bottom).map((r) => r!.top - c.top);
     // (the Next hand button is about to appear above your cards)
-    if (!bar?.height && hud?.height && !this.povWanted) floor.push(hud.top - c.top - 80);
+    if (!low && !bar?.height && hud?.height && !this.povWanted) floor.push(hud.top - c.top - 80);
     this.container.style.setProperty('--info-top', `${Math.round(card?.height ? card.bottom - c.top : 0)}px`);
     // a showdown that does not fit there goes to the empty floor at the bottom left
     if (!this.showdown.classList.contains('hidden')) {
       const room = Math.min(c.height, ...floor) - (card?.height ? card.bottom - c.top : 0) - this.lastAction.offsetHeight - 36;
       const tooLong = !this.isPhone() && this.isPlaying() && this.showdown.scrollHeight > room;
-      // (from your own seat the action bar is at the bottom left; on a phone turned sideways, your cards are)
-      const low = window.innerHeight <= 500;
+      // (from your own seat the action bar is at the bottom left)
       this.container.classList.toggle('sd-left', tooLong && !low && !this.povWanted);
       this.container.classList.toggle('sd-none', tooLong && low);
     }
+    if (!this.isPlaying()) return; // the Table tab has nothing over the table to keep clear of
     for (const el of this.container.querySelectorAll<HTMLElement>('.play-card, .last-action, .showdown, .act-bar, .pov-bar')) {
+      if (getComputedStyle(el).visibility === 'hidden') continue;
       const r = el.getBoundingClientRect();
       if (r.width && r.height) this.obstacles.push({ l: r.left - c.left - 6, t: r.top - c.top - 6, r: r.right - c.left + 6, b: r.bottom - c.top + 6 });
     }
@@ -1632,24 +1635,37 @@ export class TableView {
     return [dx, dy];
   }
 
-  // a slow graphics card: fewer pixels rather than a stuttering table
+  /**
+   * A slow graphics card: fewer pixels rather than a stuttering table. Many devices stop at 30 frames
+   * a second to save power, whatever is drawn, so only clearly less counts as slow; and when fewer
+   * pixels do not help, drawing was not the reason: the sharp picture comes back for good.
+   */
   private slowSince = 0;
   private frames = 0;
   private framesFrom = 0;
+  private speedTrial?: { fps: number; ratio: number };
+  private speedDone = false;
   private watchSpeed(now: number) {
+    if (this.speedDone) return;
     this.frames++;
     if (now - this.framesFrom < 2000) return;
     const fps = (this.frames * 1000) / (now - this.framesFrom);
     const gap = now - this.framesFrom > 4000; // the page was hidden or busy: says nothing
     this.frames = 0;
     this.framesFrom = now;
-    if (gap || fps > 32) { this.slowSince = 0; return; }
+    if (gap) return;
+    const use = (ratio: number) => { this.pixelRatio = ratio; this.renderer.setPixelRatio(ratio); this.resize(); };
+    if (this.speedTrial) {
+      const { fps: before, ratio } = this.speedTrial;
+      this.speedTrial = undefined;
+      if (fps < before * 1.12) { this.speedDone = true; use(ratio); return; }
+    }
+    if (fps >= 23) { this.slowSince = 0; return; }
     // slow for four seconds running
     if (++this.slowSince < 2 || this.pixelRatio <= 0.75) return;
     this.slowSince = 0;
-    this.pixelRatio = Math.max(0.75, this.pixelRatio * 0.78);
-    this.renderer.setPixelRatio(this.pixelRatio);
-    this.resize();
+    this.speedTrial = { fps, ratio: this.pixelRatio };
+    use(Math.max(0.75, this.pixelRatio * 0.75));
   }
 
   /** full and compact plate heights; the parts a compact plate hides are measured while shown */
@@ -1749,8 +1765,9 @@ export class TableView {
       f.label.style.transform = `translate(calc(${p.x}px - 50%), calc(${p.y}px - 100%))`;
       f.label.style.visibility = p.hidden ? 'hidden' : '';
     }
-    // (from your own seat it would lie over your cards: there the board box says it)
-    const pot = playing && this.povMix > 0.5 ? 0 : this.isPlaying() ? this.potTotal : this.potAmount;
+    // (from your own seat it would lie over your cards, and on a phone turned sideways under the
+    // action bar: there the board box says it)
+    const pot = playing && (this.povMix > 0.5 || window.innerHeight <= 500) ? 0 : this.isPlaying() ? this.potTotal : this.potAmount;
     if (pot > 0) {
       this.potLabel.textContent = 'Pot ' + fmt(pot);
       this.potLabel.classList.remove('hidden');

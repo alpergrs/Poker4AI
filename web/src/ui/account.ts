@@ -31,7 +31,14 @@ export class AccountView {
 
   constructor(private root: HTMLElement, private hooks: AccountHooks) {}
 
-  async load() {
+  /** one after the other: a mailed link must be used before anything asks who is signed in */
+  load(): Promise<void> {
+    this.loading = this.loading.catch(() => {}).then(() => this.loadNow());
+    return this.loading;
+  }
+  private loading: Promise<void> = Promise.resolve();
+
+  private async loadNow() {
     // coming back from the emailed link
     const q = location.hash.split('?')[1] ?? '';
     const link = new URLSearchParams(q);

@@ -13,6 +13,8 @@ export interface PlayState {
   player: { botId: string; name: string; characterId: string; variant: number; chips: number; elo: number; nextMilestone: number; refills: number; hands: number };
   seat: { tableId: string; tableName: string; seat: number; leaving: boolean; moving?: boolean } | null;
   waitingFor: string | null;
+  /** the server was restarted: your seat comes back as soon as this page is connected again */
+  returning?: boolean;
   canRefill: boolean;
   refillInMs: number;
   /** while seated: how long until house bots sit down at your table, or null when it is not waiting */
@@ -176,7 +178,7 @@ export class PlayView {
     }
     if (n !== this.asked || !this.signedIn) return;
     // stood up while this page was not connected (a phone that was locked): nobody could tell it
-    if (this.state?.seat && !s.seat && !s.waitingFor && Date.now() - this.toldAt > 6000) this.say(STATUS.disconnected!, 'bad');
+    if (this.state?.seat && !s.seat && !s.waitingFor && !s.returning && Date.now() - this.toldAt > 6000) this.say(STATUS.disconnected!, 'bad');
     this.state = s;
     this.refillAt = s.refillInMs > 0 ? Date.now() + s.refillInMs : 0;
     // (a turn that began or ended since the question was asked is newer than this answer)
@@ -233,7 +235,7 @@ export class PlayView {
         break;
       case 'my_status':
         this.toldAt = Date.now();
-        if (STATUS[ev.reason]) this.say(STATUS[ev.reason], ['left', 'leaving', 'moving'].includes(ev.reason) ? '' : 'bad');
+        if (STATUS[ev.reason]) this.say(STATUS[ev.reason], ['left', 'leaving', 'moving', 'returned'].includes(ev.reason) ? '' : 'bad');
         void this.refresh();
         break;
     }
@@ -484,7 +486,7 @@ export class PlayView {
     this.bump = (by) => setTo(this.raiseTo + by);
     range?.addEventListener('keydown', (e) => {
       const by = e.key === 'ArrowUp' || e.key === 'ArrowRight' ? 20 : e.key === 'ArrowDown' || e.key === 'ArrowLeft' ? -20 : 0;
-      if (by) { e.preventDefault(); this.bump?.(by); }
+      if (by) { e.preventDefault(); e.stopPropagation(); this.bump?.(by); }
     });
     this.bar.querySelectorAll<HTMLButtonElement>('[data-to]').forEach((b) => b.addEventListener('click', () => setTo(Number(b.dataset.to))));
     this.bar.querySelectorAll<HTMLButtonElement>('[data-a]').forEach((b) =>

@@ -102,6 +102,7 @@ export class People {
       },
       seat: t && seat >= 0 ? { tableId: t.id, tableName: t.name, seat, leaving: t.isLeaving(b.id), moving: this.moving.has(u.id) } : null,
       waitingFor: this.waiting.get(u.id) ?? this.moving.get(u.id) ?? null,
+      returning: this.returning.has(u.id),
       canRefill: !t && p.chips === 0 && refillInMs === 0,
       refillInMs,
       turn: turn ? this.turnEvent(turn) : null,

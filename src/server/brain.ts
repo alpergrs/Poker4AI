@@ -263,6 +263,11 @@ export class Brain {
   decide(t: YourTurn): Decision {
     const live = [...this.rivals].filter(([s, r]) => s !== this.me && !r.folded);
     // (nothing seen of this hand: seated again in the middle of it) play it as against one unknown hand
+    // chips a rival with a bigger stack bet beyond what this bot can call go back to that rival: they
+    // are no part of the price
+    const reach = t.bet + t.toCall;
+    const over = live.reduce((a, [, r]) => a + Math.max(0, r.bet - reach), 0);
+    if (over) t = { ...t, pot: Math.max(t.toCall, t.pot - over) };
     if (!live.length) this.rivals.set(-2, { folded: false, allIn: false, stack: t.stack, bet: 0, raised: 0, called: 0, heat: 0 });
     return t.board.length ? this.postflop(t, Math.max(1, live.length)) : this.preflop(t, Math.max(1, live.length));
   }
@@ -305,8 +310,9 @@ export class Brain {
         if (r < 0.62 + aggro * 0.38) return this.raise(t, bb * (2.4 + this.style.size * 0.8 + this.limpers) + (last ? 0 : 0.3 * bb));
       }
       if (t.canCheck) return { action: 'check', amount: 0, hard: 0 };
-      // limp along with hands that like a cheap flop
+      // limp along with hands that like a cheap flop; one good enough to raise is never thrown away
       const cheap = t.toCall <= bb;
+      if (cheap && rank >= 1 - top) return { action: 'call', amount: 0, hard: 0 };
       const limp = clamp(open * (this.limpers ? 1.75 : 1.3) * (t.toCall < bb ? 1.35 : 1), 0, 0.94);
       if (cheap && rank >= 1 - limp && r < 0.55 + sticky * 3 + (this.limpers ? 0.25 : 0)) return { action: 'call', amount: 0, hard: 0 };
       return this.pass(t);

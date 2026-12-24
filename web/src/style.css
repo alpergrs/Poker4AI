@@ -23,7 +23,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .muted { color: var(--muted); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 :focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
-@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; animation-delay: 0s !important; transition-duration: 0.01ms !important; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; animation-delay: 0s !important; transition: none !important; } }
 
 /* ---------- top bar */
 .topbar { height: 56px; flex: none; display: flex; align-items: center; gap: 28px; padding: 0 20px; background: #0e1118; border-bottom: 1px solid var(--line); position: relative; z-index: 30; }
@@ -538,7 +538,11 @@ main { flex: 1; min-height: 0; position: relative; }
 /* a phone turned sideways: the table takes the whole screen, your cards bottom left, the action bar
    bottom right (portrait rules would leave no room for the buttons) */
 @media (max-height: 500px) {
-  .topbar { height: 42px; }
+  .topbar { height: 42px; gap: 10px; padding: 0 12px; }
+  .brand .brand-text, .me-name { display: none; }
+  nav a { padding: 6px 9px; font-size: 13px; }
+  .picker-detail { width: 260px; padding: 10px 14px; }
+  .pd-view { flex: none; height: 130px; }
   .view-table { flex-direction: row; }
   .view-table .stage { flex: 1; height: 100%; }
   .view-table .panel { display: none; }

@@ -407,6 +407,12 @@ export class Table {
     return Math.round(ms * (!p || p.folded ? 0.3 : 0.45));
   }
 
+  /** between the cards of an all-in: worth watching at full length, unless the person is not in it */
+  private runoutMs() {
+    const mine = this.hand?.players.some((x) => !x.folded && this.seats[x.seat]?.id.botId === this.fastBy);
+    return mine ? this.cfg.streetDelayMs : this.pace(this.cfg.streetDelayMs);
+  }
+
   private maybeStart(soon = false) {
     if (this.hand || this.starting || this.held || this.waiting()) return;
     if (this.seats.filter((s) => this.eligible(s)).length < 2) return;
@@ -480,13 +486,13 @@ export class Table {
       // all-in: the hands go face up, then the board runs out card by card
       h.reveal();
       this.flush();
-      this.later(this.cfg.streetDelayMs, () => this.step());
+      this.later(this.runoutMs(), () => this.step());
       return;
     }
     if (h.state === 'between') {
       h.advance();
       this.flush();
-      this.later((h.state as Hand['state']) === 'done' ? 0 : h.isRunout ? this.cfg.streetDelayMs : this.pace(this.cfg.streetDelayMs), () => this.step());
+      this.later((h.state as Hand['state']) === 'done' ? 0 : h.isRunout ? this.runoutMs() : this.pace(this.cfg.streetDelayMs), () => this.step());
       return;
     }
     if (h.state === 'done') return this.finishHand();

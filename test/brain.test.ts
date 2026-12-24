@@ -83,6 +83,37 @@ describe('house bot brain', () => {
     expect(r.showdowns).toBeGreaterThan(0.12);
   });
 
+  /** what this bot does in one spot before the flop, many times over: how often it folds */
+  const folds = (style: string, hole: [Card, Card], spot: 'unopened' | 'shoved on', bigStack: number) => {
+    const rng = seeded(4);
+    let n = 0;
+    for (let k = 0; k < 150; k++) {
+      const b = new Brain(styleOf(style), rng);
+      const ev = (seat: number, action: string, amount: number, betTotal: number, stack: number) => b.observe({ type: 'action', handId: 1, seat, action, amount, betTotal, stack } as any);
+      b.observe({ type: 'hand_start', handId: 1, button: 0, players: [{ seat: 0, stack: 2000 }, { seat: 1, stack: bigStack }, { seat: 2, stack: 2000 }], unranked: [] });
+      const me = spot === 'unopened' ? 0 : 2;
+      ev(1, 'post_sb', 10, 10, bigStack - 10);
+      ev(2, 'post_bb', 20, 20, 1980);
+      b.observe({ type: 'my_cards', handId: 1, seat: me, cards: hole });
+      if (spot === 'shoved on') { ev(0, 'fold', 0, 0, 2000); ev(1, 'allin', bigStack - 10, bigStack, 0); }
+      const t = { type: 'your_turn', tableId: 't', handId: 1, turnSeq: 0, nonce: '', deadline: 0, timeLimitMs: 0, board: [], hole, canCheck: false } as any;
+      const d = b.decide(spot === 'unopened'
+        ? { ...t, toCall: 20, canRaise: true, minRaiseTo: 40, maxRaiseTo: 2000, pot: 30, stack: 2000, bet: 0 }
+        : { ...t, toCall: 1980, canRaise: false, minRaiseTo: 0, maxRaiseTo: 0, pot: bigStack + 20, stack: 1980, bet: 20 });
+      if (d.action === 'fold') n++;
+    }
+    return n / 150;
+  };
+  it('does not call an all-in with rags because the other one has more chips', () => {
+    for (const c of ['unit7', 'ozan', 'marco', 'jake']) for (const big of [2000, 8000, 56_000]) {
+      expect(folds(c, ['7s', '2h'], 'shoved on', big), `${c} v ${big}`).toBe(1);
+      expect(folds(c, ['As', 'Ah'], 'shoved on', big), `${c} v ${big}`).toBe(0);
+    }
+  });
+  it('never folds a very good hand before anybody has raised', () => {
+    for (const c of CHARACTER_IDS) for (const h of [['As', 'Ah'], ['Ks', 'Kd'], ['As', 'Ks'], ['Js', 'Jd']] as [Card, Card][]) expect(folds(c, h, 'unopened', 2000), `${c} ${h}`).toBe(0);
+  });
+
   it('beats somebody who calls everything, and somebody who shoves every hand', () => {
     const rng = seeded(3);
     const station = play([new Brain(styleOf('unit7'), rng), new Brain(styleOf('rafael'), rng), () => ({ action: 'call', amount: 0 })], 700, rng);

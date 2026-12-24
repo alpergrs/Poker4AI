@@ -248,7 +248,9 @@ function setRouter(picker: Picker, account?: AccountView, playView?: PlayView) {
     onRoute(name);
     playView?.setActive(name === 'play');
     picker.setActive(name === 'characters');
-    if (name === 'account') account?.render();
+    // (a mailed link opened in a tab that already shows the site)
+    if (name === 'account' && /[?&](confirm|reset)=/.test(location.hash)) void account?.load();
+    else if (name === 'account') account?.render();
   };
   window.addEventListener('hashchange', () => route());
   route();
