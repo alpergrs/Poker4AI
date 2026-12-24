@@ -112,8 +112,11 @@ describe('a server on the open internet', () => {
   });
 
   it('takes sign-ups only from its own pages, not from forms on other websites', async () => {
-    const r = await fetch(base + '/api/signup', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: '{"email":"f@example.test","name":"Form","password":"correct horse"}' });
-    expect(r.status).toBe(415);
+    const r = await fetch(base + '/api/signup', { method: 'POST', headers: { 'Content-Type': 'text/plain', 'Sec-Fetch-Site': 'cross-site' }, body: '{"email":"f@example.test","name":"Form","password":"correct horse"}' });
+    expect(r.status).toBe(403);
+    expect(app.db.userByEmail('f@example.test')).toBeUndefined();
+    // (a script that does not name the type is fine)
+    expect((await fetch(base + '/api/login', { method: 'POST', body: '{"email":"nobody@example.test","password":"whatever"}' })).status).toBe(401);
   });
 
   it('slows down password guessing, and a forgotten password can be set anew', async () => {
@@ -133,6 +136,11 @@ describe('a server on the open internet', () => {
     // whoever was signed in with the old password is out
     expect((await fetch(base + '/api/me', { headers: { Authorization: `Bearer ${old}` } })).status).toBe(401);
     expect((await fetch(base + '/api/me', { headers: { Authorization: `Bearer ${done.json.token}` } })).status).toBe(200);
+  });
+
+  it('many people behind one address can sign in at the same moment', async () => {
+    const all = await Promise.all(Array.from({ length: 14 }, (_, i) => post('/api/login', { email: i % 2 ? 'victim@example.test' : 'gökhan@example.test', password: i % 2 ? 'my own password' : 'correct horse' })));
+    expect(all.map((r) => r.status)).toEqual(all.map(() => 200));
   });
 
   it("a person's seat cannot be used as a bot", async () => {

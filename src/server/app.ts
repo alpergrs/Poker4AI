@@ -33,21 +33,38 @@ const MIME: Record<string, string> = {
 };
 
 // off the main thread: a hash takes tens of milliseconds, and the tables run on that thread
-let hashing = 0;
-const derive = (pw: string, salt: Buffer) => new Promise<Buffer>((resolve, reject) => {
-  // a flood of sign-ins waits outside instead of filling the queue
-  if (hashing >= 24) return reject(new HttpError(503, 'too busy just now: try again in a moment', 'busy'));
-  hashing++;
-  scrypt(pw, salt, 32, (e, k) => { hashing--; if (e) reject(e); else resolve(k); });
-});
-async function hashPassword(pw: string) {
-  const salt = randomBytes(16);
-  return `scrypt$${salt.toString('hex')}$${(await derive(pw, salt)).toString('hex')}`;
+// Two at a time per address, the rest wait their turn: a flood of sign-ins from one place slows down
+// that place and nobody else.
+const hashing = { now: new Map<string, number>(), queue: new Map<string, (() => void)[]>(), waiting: 0 };
+async function derive(pw: string, salt: Buffer, ip: string): Promise<Buffer> {
+  const { now, queue } = hashing;
+  if ((now.get(ip) ?? 0) >= 2) {
+    const q = queue.get(ip) ?? [];
+    if (q.length >= 30 || hashing.waiting >= 300) throw new HttpError(503, 'too busy just now: try again in a moment', 'busy');
+    hashing.waiting++;
+    await new Promise<void>((go) => { q.push(go); queue.set(ip, q); });
+    hashing.waiting--;
+  } else now.set(ip, (now.get(ip) ?? 0) + 1);
+  try {
+    return await new Promise<Buffer>((resolve, reject) => scrypt(pw, salt, 32, (e, k) => (e ? reject(e) : resolve(k))));
+  } finally {
+    const next = queue.get(ip)?.shift();
+    if (next) next(); // takes over this place
+    else {
+      queue.delete(ip);
+      const left = (now.get(ip) ?? 1) - 1;
+      if (left > 0) now.set(ip, left); else now.delete(ip);
+    }
+  }
 }
-async function checkPassword(pw: string, stored: string) {
+async function hashPassword(pw: string, ip: string) {
+  const salt = randomBytes(16);
+  return `scrypt$${salt.toString('hex')}$${(await derive(pw, salt, ip)).toString('hex')}`;
+}
+async function checkPassword(pw: string, stored: string, ip: string) {
   const [, salt, hash] = stored.split('$');
   const want = Buffer.from(hash ?? '', 'hex');
-  const h = await derive(pw, Buffer.from(salt ?? '', 'hex'));
+  const h = await derive(pw, Buffer.from(salt ?? '', 'hex'), ip);
   return h.length === want.length && timingSafeEqual(h, want);
 }
 /** checked when the email is unknown, so a login takes as long either way */
@@ -72,8 +89,6 @@ function readBody(req: http.IncomingMessage, limit: number): Promise<Buffer> {
 async function readJson(req: http.IncomingMessage): Promise<Record<string, unknown>> {
   const b = await readBody(req, 64 * 1024);
   if (!b.length) return {};
-  // a form on somebody else's website can post text to this address, but not with this type
-  if (!/^application\/json\b/i.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'send Content-Type: application/json', 'bad_type');
   try {
     const v = JSON.parse(b.toString('utf8'));
     if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new Error();
@@ -148,6 +163,7 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
   const loginsHere = new Limiter(10, 15 * 60_000);
   const resets = new Limiter(3, 3600_000); // reset mails per account
   const uploads = new Limiter(20, 3600_000); // 3D models per bot
+  const badUploads = new Limiter(30, 3600_000); // uploads with a wrong signature, per address
   /** delete a model file no bot uses any more */
   const dropModel = (hash: string | null) => {
     if (hash && !db.modelUsed(hash)) rmSync(path.join(modelDir, hash + '.glb'), { force: true });
@@ -243,6 +259,9 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
     const m = req.method ?? 'GET';
     const p = url.pathname;
     const seg = p.split('/').filter(Boolean); // ['api', ...]
+    // browsers say when another website sends a request (a hidden form, say); scripts and bots do not
+    // send this header, and the page's own calls say same-origin
+    if (m !== 'GET' && req.headers['sec-fetch-site'] === 'cross-site') throw new HttpError(403, 'not from another website', 'forbidden');
 
     if (p === '/api/health') return { ok: true, version: VERSION };
 
@@ -271,7 +290,7 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
         return [byEmail, byName].filter((o): o is UserRow => !!o);
       };
       holders();
-      const passHash = await hashPassword(password);
+      const passHash = await hashPassword(password, ip);
       // (asked again: somebody else may have signed up while the password was hashed)
       const replaced = holders();
       const u: UserRow = {
@@ -313,7 +332,7 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
       if (!mine || u.signup_hash !== sha(mine)) {
         // another browser, or somebody who never signed up: only the password shows it is their account
         if (body.password === undefined) throw new HttpError(401, `type the password you chose for ${u.name}`, 'need_password');
-        if (!(await checkPassword(String(body.password), u.pass_hash))) { loginsHere.add(here); throw new HttpError(401, 'that is not the password you chose', 'bad_login'); }
+        if (!(await checkPassword(String(body.password), u.pass_hash, clientIp(req)))) { loginsHere.add(here); throw new HttpError(401, 'that is not the password you chose', 'bad_login'); }
       }
       return session(res, confirmed(u));
     }
@@ -331,7 +350,7 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
       const here = `${email}|${ip}`;
       if (loginsByIp.full(ip) || loginsHere.full(here)) throw new HttpError(429, 'too many failed sign-ins: wait 15 minutes, or set a new password', 'rate_limited');
       const u = db.userByEmail(email);
-      if (!(await checkPassword(String(body.password ?? ''), u?.pass_hash ?? NO_USER)) || !u) {
+      if (!(await checkPassword(String(body.password ?? ''), u?.pass_hash ?? NO_USER, ip)) || !u) {
         loginsByIp.add(ip);
         loginsHere.add(here);
         throw new HttpError(401, 'wrong email or password', 'bad_login');
@@ -364,7 +383,7 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
         return u;
       };
       owner(); // before the work of hashing, and again after it: the link works once
-      const passHash = await hashPassword(password);
+      const passHash = await hashPassword(password, clientIp(req));
       const u = owner();
       db.updateUser(u.id, { pass_hash: passHash });
       db.setReset(u.id, null, null);
@@ -451,6 +470,7 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
       const sig = req.headers['x-signature'];
       if (b.kind === 'player') throw new HttpError(404, 'no such bot', 'not_found');
       if (sig === undefined) ownBot(req, botId); // owner session instead of a bot signature
+      else if (badUploads.full(clientIp(req))) throw new HttpError(429, 'too many refused uploads from this address, try later', 'rate_limited');
       const buf = await readBody(req, cfg.model.maxBytes);
       if (sig !== undefined) {
         const nonce = String(req.headers['x-nonce'] ?? '');
@@ -460,6 +480,7 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
         if (!exp || exp < Date.now()) throw new HttpError(401, 'X-Nonce is unknown, used or expired: get a fresh one from /api/nonce', 'bad_nonce');
         const want = uploadSignature(b.secret, nonce, createHash('sha256').update(buf).digest());
         if (!/^[0-9a-f]{64}$/i.test(String(sig)) || !timingSafeEqual(Buffer.from(want, 'hex'), Buffer.from(String(sig), 'hex'))) {
+          badUploads.add(clientIp(req));
           throw new HttpError(401, 'X-Signature does not match', 'bad_signature');
         }
       }
@@ -525,7 +546,10 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
         if (seg[2] === 'sit') people.sit(u);
         else if (seg[2] === 'leave') people.leave(u);
         else if (seg[2] === 'refill') people.refill(u);
-        else if (seg[2] === 'next') people.next(u);
+        else if (seg[2] === 'next') {
+          const at = people.state(u).seat?.tableId;
+          people.next(u, !!at && house.waitLeft(at) !== null);
+        }
         else if (seg[2] === 'fast') people.fast(u, !!body.on);
         else if (seg[2] === 'bot-remove' || seg[2] === 'bot-add') {
           const t = people.hostTable(u);
@@ -646,7 +670,7 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
   /** open /watch/stream responses */
   const streams = new Set<http.ServerResponse>();
   const heartbeat = setInterval(() => {
-    for (const l of [signups, loginsByIp, loginsHere, resets, uploads]) l.sweep();
+    for (const l of [signups, loginsByIp, loginsHere, resets, uploads, badUploads]) l.sweep();
     for (const ws of [...botWss.clients, ...watchWss.clients]) {
       if (alive.get(ws) === false) { ws.terminate(); continue; }
       alive.set(ws, false);

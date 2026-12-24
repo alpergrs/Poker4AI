@@ -542,7 +542,11 @@ main { flex: 1; min-height: 0; position: relative; }
   .brand .brand-text, .me-name { display: none; }
   nav a { padding: 6px 9px; font-size: 13px; }
   .picker-detail { width: 260px; padding: 10px 14px; }
-  .pd-view { flex: none; height: 130px; }
+  .pd-view { flex: none; height: 110px; }
+  .pd-name { font-size: 18px; margin-top: 6px; }
+  .pd-bio, .pd-label { display: none; }
+  .pd-swatches { justify-content: center; margin: 8px 0; }
+  .primary.pd-save { margin-top: 8px; padding: 9px; }
   .view-table { flex-direction: row; }
   .view-table .stage { flex: 1; height: 100%; }
   .view-table .panel { display: none; }

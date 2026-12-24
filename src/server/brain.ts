@@ -263,10 +263,10 @@ export class Brain {
   decide(t: YourTurn): Decision {
     const live = [...this.rivals].filter(([s, r]) => s !== this.me && !r.folded);
     // (nothing seen of this hand: seated again in the middle of it) play it as against one unknown hand
-    // chips a rival with a bigger stack bet beyond what this bot can call go back to that rival: they
-    // are no part of the price
+    // chips bet beyond what this bot can call are no part of its price: they go back to whoever bet
+    // them, or to a side pot it has no share in (also those of a rival who has folded since)
     const reach = t.bet + t.toCall;
-    const over = live.reduce((a, [, r]) => a + Math.max(0, r.bet - reach), 0);
+    const over = [...this.rivals].reduce((a, [s, r]) => a + (s === this.me ? 0 : Math.max(0, r.bet - reach)), 0);
     if (over) t = { ...t, pot: Math.max(t.toCall, t.pot - over) };
     if (!live.length) this.rivals.set(-2, { folded: false, allIn: false, stack: t.stack, bet: 0, raised: 0, called: 0, heat: 0 });
     return t.board.length ? this.postflop(t, Math.max(1, live.length)) : this.preflop(t, Math.max(1, live.length));

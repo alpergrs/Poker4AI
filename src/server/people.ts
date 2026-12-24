@@ -207,12 +207,12 @@ export class People {
     return t;
   }
 
-  /** the only person at the table asks for the next hand */
-  next(u: UserRow) {
+  /** the only person at the table asks for the next hand (it starts when the bots sit, if they are due) */
+  next(u: UserRow, botsDue = false) {
     const { b } = this.ensure(u);
     const t = this.lobby.tableOf(b.id);
     if (!t?.waitsFor(b.id)) return;
-    if (!t.opponentsOf(b.id)) throw new PlayError(400, 'nobody', 'nobody to play against yet');
+    if (!t.opponentsOf(b.id) && !botsDue) throw new PlayError(400, 'nobody', 'nobody to play against yet');
     t.next(b.id);
   }
 
@@ -345,8 +345,8 @@ export class People {
     const u = this.db.userById(userId);
     if (!r || !u) return;
     this.returning.delete(userId);
-    this.db.updatePlayer(userId, { seat_state: null }); // written again when they sit
-    if (r.until < Date.now()) return;
+    const drop = () => this.db.updatePlayer(userId, { seat_state: null });
+    if (r.until < Date.now()) return drop();
     try {
       this.sit(u);
       const p = this.db.player(userId)!;
@@ -356,7 +356,7 @@ export class People {
       this.onReturn?.(t.id);
       // (their page starts watching the table only after this)
       setTimeout(() => { if (!this.closed) this.notify(userId, 'returned'); }, 500);
-    } catch { /* no chips or no room: the page offers Sit down as usual */ }
+    } catch { drop(); /* no chips or no room: the page offers Sit down as usual */ }
   }
 
   // ------------------------------------------------------------------ tables

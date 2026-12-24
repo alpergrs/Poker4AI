@@ -1605,7 +1605,7 @@ export class TableView {
     this.container.style.setProperty('--info-top', `${Math.round(card?.height ? card.bottom - c.top : 0)}px`);
     // a showdown that does not fit there goes to the empty floor at the bottom left
     if (!this.showdown.classList.contains('hidden')) {
-      const room = Math.min(c.height, ...floor) - (card?.height ? card.bottom - c.top : 0) - this.lastAction.offsetHeight - 36;
+      const room = Math.min(c.height, ...floor) - (card?.height ? card.bottom - c.top : 0) - this.lastAction.offsetHeight - (low ? 14 : 36);
       const tooLong = !this.isPhone() && this.isPlaying() && this.showdown.scrollHeight > room;
       // (from your own seat the action bar is at the bottom left)
       this.container.classList.toggle('sd-left', tooLong && !low && !this.povWanted);
@@ -1726,7 +1726,7 @@ export class TableView {
       // seats too, otherwise their plates collide with the far seats. Turning the view changes
       // which seats those are. From your own seat every plate goes above its head.
       const near = (Math.cos(sv.angle) * camX + Math.sin(sv.angle) * camZ) / camLen;
-      const below = this.povMix < 0.5 && !playing && (near > 0.8 || (narrow && Math.abs(near) < 0.5));
+      const below = this.povMix < 0.5 && !playing && (near > 0.8 || ((narrow || w < 700) && Math.abs(near) < 0.5));
       sv.label.classList.toggle('below', below);
       if (below) {
         head.copy(sv.charPos).multiplyScalar(1.08).setY(0.02);

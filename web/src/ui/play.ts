@@ -354,6 +354,9 @@ export class PlayView {
     } else if (s.waitingFor) {
       where = `Waiting for a seat: a house bot stands up after this hand`;
       action = `<button class="pc-btn pc-leave">Cancel</button>`;
+    } else if (s.returning) {
+      where = 'The server was restarted: you get your seat back in a moment';
+      action = '<span class="pc-mini-t">back in a moment…</span>';
     } else if (p.chips > 0) {
       where = 'Not at a table';
       action = `<button class="pc-btn primary-sm pc-sit">Sit down</button>`;

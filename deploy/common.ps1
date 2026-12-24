@@ -99,6 +99,8 @@ function Install-Packages($dir) {
 # Puts $new in the place of $old, keeping the old folder until the new one is there
 function Switch-Folder($new, $old) {
     $aside = "$old-old"
+    # an earlier run was cut off in the middle: the folder put aside is the good one
+    if (-not (Test-Path $old) -and (Test-Path $aside)) { Rename-Item $aside (Split-Path -Leaf $old) }
     if (Test-Path $aside) { Remove-Item $aside -Recurse -Force }
     if (Test-Path $old) { Rename-Item $old (Split-Path -Leaf $aside) }
     # a virus scanner may still be reading a file that was just written: try for a while
