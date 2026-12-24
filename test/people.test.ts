@@ -7,6 +7,7 @@ import WebSocket from 'ws';
 import { createApp, type App } from '../src/server/app';
 import { loadConfig } from '../src/server/config';
 import { createMailer } from '../src/server/mailer';
+import { confirmMail } from './helpers';
 import { bustLoss, doubleGain, expected, milestonesPassed, share } from '../src/server/elo';
 import type { HandRecord } from '../src/engine/table';
 import type { WatchEvent } from '../shared/protocol';
@@ -50,8 +51,7 @@ afterAll(async () => {
 async function person(name: string) {
   const email = `${name.toLowerCase()}@example.test`;
   await fetch(base + '/api/signup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, name, password: 'correct horse' }) });
-  const link = app.mailer.outbox.findLast((m) => m.to === email)!.text.match(/\/api\/verify\?token=[0-9a-f]+/)![0];
-  await fetch(base + link, { redirect: 'manual' });
+  await confirmMail(app, base, email);
   const login = await (await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password: 'correct horse' }) })).json() as any;
   const token = login.token as string;
   const call = async (p: string, body?: unknown) => {
@@ -274,7 +274,10 @@ describe('people tables', () => {
     expect(app.db.player(a.userId)!.chips).toBe(chips);
     const again = (await a.call('/api/play/sit', {})).data;
     expect(again.seat).not.toBeNull();
-    expect(t.seatInfo(again.seat.seat).stack).toBe(chips);
+    // (a blind of the next hand may be in already)
+    const stack = t.seatInfo(again.seat.seat).stack;
+    expect(chips - stack).toBeGreaterThanOrEqual(0);
+    expect(chips - stack).toBeLessThanOrEqual(20);
 
     // someone who lets two turns run out is stood up after the hand
     const pc = page(c, false);
@@ -305,4 +308,42 @@ describe('people tables', () => {
     await until(() => !app.lobby.tables.has('p2'));
     expect(p1.peopleCount).toBe(6);
   }, 120000);
+});
+
+describe('a server restart', () => {
+  it('gives people their seat, chips and Superfast back when their page returns', async () => {
+    const d2 = mkdtempSync(path.join(tmpdir(), 'p4ai-again-'));
+    const open = async () => {
+      const cfg = loadConfig({ dataDir: d2, webDist: path.join(d2, 'nope'), house: { fillTo: 4, delayMs: 60_000 } });
+      cfg.people = { ...cfg.people, table: { ...cfg.people.table, actionDelayMs: 1, streetDelayMs: 1, handEndDelayMs: 1, betweenHandsMs: 1 } };
+      const a = createApp(cfg, undefined, createMailer({}, true));
+      await new Promise<void>((r) => a.server.listen(0, '127.0.0.1', r));
+      return { a, url: `http://127.0.0.1:${(a.server.address() as AddressInfo).port}` };
+    };
+    const one = await open();
+    await fetch(one.url + '/api/signup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'lale@example.test', name: 'Lale', password: 'correct horse' }) });
+    await confirmMail(one.a, one.url, 'lale@example.test');
+    const token = ((await (await fetch(one.url + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'lale@example.test', password: 'correct horse' }) })).json()) as any).token;
+    const H = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+    const watch = (url: string) => new Promise<WebSocket>((r) => { const w = new WebSocket(url.replace('http', 'ws') + '/watch?table=p1', { headers: H }); sockets.push(w); w.on('error', () => {}); w.on('open', () => r(w)); });
+    await fetch(one.url + '/api/play', { headers: H });
+    await watch(one.url);
+    await fetch(one.url + '/api/play/sit', { method: 'POST', headers: H, body: '{}' });
+    await fetch(one.url + '/api/play/start', { method: 'POST', headers: H, body: '{}' });
+    expect(((await (await fetch(one.url + '/api/play/fast', { method: 'POST', headers: H, body: '{"on":true}' })).json()) as any).fast).toBe(true);
+    one.a.db.updatePlayer(one.a.db.userByName('Lale')!.id, { chips: 3210 });
+    await one.a.close();
+
+    const two = await open();
+    expect(two.a.lobby.tables.get('p1')!.peopleCount).toBe(0);
+    await watch(two.url);
+    const st = (await (await fetch(two.url + '/api/play', { headers: H })).json()) as any;
+    expect(st.seat).toMatchObject({ tableId: 'p1' });
+    expect(st.fast).toBe(true);
+    expect(st.player.chips).toBeGreaterThan(3000);
+    // the house bots come at once instead of after their usual wait
+    await until(() => two.a.lobby.tables.get('p1')!.playerCount === 4);
+    await two.a.close();
+    rmSync(d2, { recursive: true, force: true });
+  }, 60000);
 });

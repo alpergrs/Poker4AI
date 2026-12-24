@@ -26,8 +26,11 @@ export interface Config {
   /** if set, signing up requires this token */
   registrationToken: string;
   table: TableConfig;
-  /** house bots fill a table with a waiting bot up to fillTo players after delayMs; fillTo 0 turns them off */
-  house: { fillTo: number; delayMs: number };
+  /**
+   * house bots fill a table with a waiting bot up to fillTo players after delayMs; fillTo 0 turns
+   * them off. show: they also play among themselves at the first bot table while somebody watches it
+   */
+  house: { fillTo: number; delayMs: number; show?: boolean };
   /** people tables: a person's chips, refills and the ELO guards */
   people: {
     table: TableConfig;
@@ -38,6 +41,10 @@ export interface Config {
     dailyPairCap: number;
     /** how long a person whose pages are all closed keeps the seat */
     graceMs: number;
+    /** the same when they are the only person at the table (a phone that locks for a while) */
+    aloneGraceMs: number;
+    /** after a server restart: a person who comes back within this time gets a seat again */
+    returnMs: number;
   };
   model: { maxBytes: number; maxTriangles: number; maxTexture: number; maxMaterials: number; maxExtent: number };
 }
@@ -74,16 +81,19 @@ export function loadConfig(over: Partial<Config> = {}): Config {
         sb: num('SMALL_BLIND', 10), bb: num('BIG_BLIND', 20), buyIn: num('PEOPLE_BUY_IN', 2000), seats: 6,
         turnMs: num('PEOPLE_TURN_MS', 30000), actionDelayMs: num('ACTION_DELAY_MS', 700), streetDelayMs: num('STREET_DELAY_MS', 1400),
         handEndDelayMs: num('HAND_END_DELAY_MS', 3500), betweenHandsMs: num('BETWEEN_HANDS_MS', 2000), maxStrikes: num('MAX_STRIKES', 3),
-        sitOutAfter: 2,
+        sitOutAfter: 2, aloneTurnMs: num('PEOPLE_ALONE_TURN_MS', 10 * 60_000),
       },
       maxTables: num('PEOPLE_MAX_TABLES', 10),
       refillCooldownMs: num('PEOPLE_REFILL_COOLDOWN_MS', 5 * 60_000),
       dailyPairCap: num('PEOPLE_DAILY_PAIR_CAP', 48),
-      graceMs: num('PEOPLE_GRACE_MS', 20_000),
+      graceMs: num('PEOPLE_GRACE_MS', 60_000),
+      aloneGraceMs: num('PEOPLE_ALONE_GRACE_MS', 5 * 60_000),
+      returnMs: num('PEOPLE_RETURN_MS', 5 * 60_000),
     },
     house: {
       fillTo: Math.max(0, Math.min(6, num('HOUSE_FILL_TO', 5))),
       delayMs: num('HOUSE_DELAY_MS', 30_000),
+      show: num('HOUSE_SHOW', 1) !== 0,
     },
     model: {
       maxBytes: num('MODEL_MAX_BYTES', 5 * 1024 * 1024),

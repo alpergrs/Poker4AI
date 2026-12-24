@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { createApp, type App } from '../src/server/app';
 import { loadConfig } from '../src/server/config';
 import { createMailer } from '../src/server/mailer';
+import { confirmMail } from './helpers';
 import { runBot } from '../examples/bot';
 import type { WatchEvent } from '../shared/protocol';
 
@@ -58,7 +59,7 @@ describe('watch stream (Server-Sent Events)', () => {
     const email = 'sse@example.test';
     const j = (p: string, body: unknown, token?: string) => fetch(base + p, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) }).then((r) => r.json() as any);
     await j('/api/signup', { email, name: 'Streamer', password: 'correct horse' });
-    await fetch(base + app.mailer.outbox.findLast((m) => m.to === email)!.text.match(/\/api\/verify\?token=[0-9a-f]+/)![0], { redirect: 'manual' });
+    await confirmMail(app, base, email);
     const { token } = await j('/api/login', { email, password: 'correct horse' });
     for (const name of ['Hale', 'Jale']) {
       const r = await j('/api/bots', { name }, token);

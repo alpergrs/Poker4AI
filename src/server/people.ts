@@ -34,6 +34,10 @@ export class People {
   private moving = new Map<string, string>();
   /** userId -> timer that stands them up when all their pages stay closed */
   private offline = new Map<string, NodeJS.Timeout>();
+  /** people who were seated when the server stopped: they get a seat again when their page is back */
+  private returning = new Map<string, { until: number; fast: boolean }>();
+  /** somebody got their seat back at this table: the house bots need not wait */
+  onReturn?: (tableId: string) => void;
   /** messages to a seat during handleMove, so the HTTP answer can say what happened */
   private capture: BotServerMsg[] | null = null;
   private tick: NodeJS.Timeout;
@@ -47,6 +51,11 @@ export class People {
       const t = conn.userId && this.turns.get(conn.userId);
       if (t && t.tableId === conn.tableId) conn.send(this.turnEvent(t));
     };
+    for (const p of db.playersSeated()) {
+      let fast = false;
+      try { fast = !!JSON.parse(p.seat_state ?? '{}').fast; } catch { /* only a nicety */ }
+      this.returning.set(p.user_id, { until: Date.now() + cfg.people.returnMs, fast });
+    }
     lobby.seatListeners.add(this.listener);
     this.tick = setInterval(() => this.balance(), 1000);
   }
@@ -91,17 +100,18 @@ export class People {
         botId: b.id, name: u.name, characterId: b.character_id, variant: b.variant, chips, elo: p.elo,
         nextMilestone: p.next_milestone, refills: p.refills, hands: p.hands,
       },
-      seat: t && seat >= 0 ? { tableId: t.id, tableName: t.name, seat, leaving: t.isLeaving(b.id) } : null,
+      seat: t && seat >= 0 ? { tableId: t.id, tableName: t.name, seat, leaving: t.isLeaving(b.id), moving: this.moving.has(u.id) } : null,
       waitingFor: this.waiting.get(u.id) ?? this.moving.get(u.id) ?? null,
       canRefill: !t && p.chips === 0 && refillInMs === 0,
       refillInMs,
       turn: turn ? this.turnEvent(turn) : null,
       next: !!t && t.waitsFor(b.id),
+      opponents: t ? t.opponentsOf(b.id) : 0,
       host: !!t && t.hostBotId() === b.id,
       fast: t ? t.fastFor(b.id) : null,
       history: this.db.eloEvents(u.id, 15).map((e) => ({ at: e.at, delta: e.delta, kind: e.kind, handId: e.hand_id, detail: e.detail })),
       rules: {
-        buyIn: this.buyIn, turnMs: this.cfg.people.table.turnMs, refillCooldownMs: this.cfg.people.refillCooldownMs,
+        buyIn: this.buyIn, turnMs: this.cfg.people.table.turnMs, aloneTurnMs: this.cfg.people.table.aloneTurnMs ?? 0, refillCooldownMs: this.cfg.people.refillCooldownMs,
         dailyPairCap: this.cfg.people.dailyPairCap, k: K, startElo: START_ELO, sitOutAfter: this.cfg.people.table.sitOutAfter ?? 0,
       },
     };
@@ -116,9 +126,11 @@ export class People {
     const { p, b } = this.ensure(u);
     const cur = this.lobby.tableOf(b.id);
     if (cur) {
-      this.lobby.join(b); // back from a short absence: take the seat again
+      // Stay, or back from a short absence: take the seat again (a move to another table still happens)
+      if (!this.moving.has(u.id)) this.lobby.join(b);
       return;
     }
+    this.returning.delete(u.id);
     if (this.waiting.has(u.id) || this.moving.has(u.id)) return;
     if (p.chips <= 0) throw new PlayError(400, 'no_chips', 'you have no chips left: refill first');
     const t = this.pickTable();
@@ -131,9 +143,11 @@ export class People {
   leave(u: UserRow) {
     const { b } = this.ensure(u);
     const seated = !!this.lobby.tableOf(b.id);
+    this.returning.delete(u.id);
     this.waiting.delete(u.id);
     this.moving.delete(u.id);
-    this.lobby.leave(b.id, 'left');
+    // "you stand up when this hand is over": they still play it
+    this.lobby.leave(b.id, 'left', true);
     // seated and out of a hand: the table answers with 'left' at once; in a hand: after it
     if (!seated) this.notify(u.id, 'left');
     else if (this.lobby.tableOf(b.id)) this.notify(u.id, 'leaving');
@@ -149,12 +163,12 @@ export class People {
   }
 
   /** a person's move from the page: sign it with the seat's secret and give it to the table */
-  move(u: UserRow, action: string, amount: number) {
+  move(u: UserRow, action: string, amount: number, handId?: number) {
     const { b } = this.ensure(u);
     if (!(ACTIONS as readonly string[]).includes(action)) throw new PlayError(400, 'bad_action', `action must be one of ${ACTIONS.join(', ')}`);
     const turn = this.turns.get(u.id);
     const t = this.lobby.tableOf(b.id);
-    if (!turn || !t || t.id !== turn.tableId) throw new PlayError(409, 'not_your_turn', 'it is not your turn');
+    if (!turn || !t || t.id !== turn.tableId || (handId !== undefined && handId !== turn.msg.handId)) throw new PlayError(409, 'not_your_turn', 'it is not your turn');
     const hex = encodeMove({ action: action as MoveAction, amount: Math.max(0, Math.floor(amount || 0)), handId: turn.msg.handId, turnSeq: turn.msg.turnSeq }, b.secret, turn.msg.nonce);
     this.capture = [];
     let got: BotServerMsg[];
@@ -176,6 +190,7 @@ export class People {
     const t = this.lobby.tableOf(b.id);
     if (!t || t.fastFor(b.id) === null) throw new PlayError(400, 'not_alone', 'superfast works only while you are the only person at your table');
     t.setFast(b.id, on);
+    this.db.updatePlayer(u.id, { seat_state: JSON.stringify({ fast: on }) });
   }
 
   /** the table where this person is the host (the first person to sit down there) */
@@ -189,7 +204,10 @@ export class People {
   /** the only person at the table asks for the next hand */
   next(u: UserRow) {
     const { b } = this.ensure(u);
-    this.lobby.tableOf(b.id)?.next(b.id);
+    const t = this.lobby.tableOf(b.id);
+    if (!t?.waitsFor(b.id)) return;
+    if (!t.opponentsOf(b.id)) throw new PlayError(400, 'nobody', 'nobody to play against: press + Bot on an empty chair');
+    t.next(b.id);
   }
 
   /** the people table with the most people that still has room for one more, or a new one */
@@ -204,26 +222,28 @@ export class People {
 
   /** seat now, or wait for a seat while a house bot stands up after this hand */
   private place(userId: string, b: BotRow, t: Table) {
+    if (!this.db.player(userId)?.chips) { this.waiting.delete(userId); return this.notify(userId, 'busted'); }
     if (t.freeSeats > 0) {
       this.attach(userId, b);
       const r = this.lobby.seatPlayer(b, t, this.db.player(userId)!.chips);
       if (!('error' in r)) {
         this.waiting.delete(userId);
+        this.db.updatePlayer(userId, { seat_state: JSON.stringify({ fast: !!t.fastFor(b.id) }) });
         this.notify(userId, 'seated');
         return;
       }
     }
     this.waiting.set(userId, t.id);
+    t.setCompany(true);
     // a house bot at an end of the table stands up first: people sit at the ends (see Table.seatOrder)
     const houseSeats = t.snapshot().seats.filter((s) => s.ownerId === this.lobby.houseUserId);
     const house = houseSeats.find((s) => s.seat === 1 || s.seat === 4) ?? houseSeats.pop();
-    if (house) this.lobby.leave(house.botId, 'made room');
+    if (house && !house.leaving) this.lobby.leave(house.botId, 'made room', true);
   }
 
   private attach(userId: string, b: BotRow) {
-    if (this.conns.has(userId)) return;
-    const conn: Conn = { send: (m) => this.onMessage(userId, m as BotServerMsg) };
-    this.conns.set(userId, conn);
+    let conn = this.conns.get(userId);
+    if (!conn) this.conns.set(userId, (conn = { send: (m) => this.onMessage(userId, m as BotServerMsg) }));
     this.lobby.attachBot(b.id, conn);
   }
 
@@ -237,7 +257,8 @@ export class People {
         if (!t || !p) return;
         const turn = { msg: m, seat: t.seatOf(p.bot_id), tableId: t.id };
         this.turns.set(userId, turn);
-        this.lobby.toUser(t.id, userId, this.turnEvent(turn));
+        // to every page of theirs: also one that shows another table or the character gallery
+        this.lobby.toUserEverywhere(userId, this.turnEvent(turn));
         return;
       }
       case 'action': {
@@ -258,8 +279,10 @@ export class People {
   private afterLeft(userId: string, reason: string) {
     const to = this.moving.get(userId);
     const p = this.db.player(userId);
-    if (to && p) {
-      this.moving.delete(userId);
+    if (p) this.db.updatePlayer(userId, { seat_state: null });
+    this.moving.delete(userId);
+    // (stood up for another reason while a move was planned, e.g. out of chips: no move)
+    if (to && p && reason === 'moving' && p.chips > 0) {
       const t = this.lobby.tables.get(to) ?? this.pickTable();
       if (t) this.place(userId, this.db.bot(p.bot_id)!, t);
       return;
@@ -270,7 +293,7 @@ export class People {
   private turnEvent(t: { msg: YourTurn; seat: number }): WatchEvent {
     const m = t.msg;
     return {
-      type: 'my_turn', handId: m.handId, seat: t.seat, deadline: m.deadline, toCall: m.toCall, canCheck: m.canCheck, canRaise: m.canRaise,
+      type: 'my_turn', handId: m.handId, seat: t.seat, deadline: m.deadline, leftMs: Math.max(0, m.deadline - Date.now()), toCall: m.toCall, canCheck: m.canCheck, canRaise: m.canRaise,
       minRaiseTo: m.minRaiseTo, maxRaiseTo: m.maxRaiseTo, pot: m.pot, stack: m.stack, bet: m.bet,
     };
   }
@@ -289,15 +312,38 @@ export class People {
     if (online) {
       const t = this.lobby.tableOf(p.bot_id);
       if (t && !t.seatInfo(t.seatOf(p.bot_id)).botConnected) this.lobby.join(this.db.bot(p.bot_id)!);
+      else if (!t) this.comeBack(userId);
       return;
     }
+    // alone with the bots nobody waits for them, so a phone may stay locked for a while
+    const at = this.lobby.tableOf(p.bot_id);
+    const grace = at && at.peopleCount === 1 ? Math.max(this.cfg.people.graceMs, this.cfg.people.aloneGraceMs) : this.cfg.people.graceMs;
     this.offline.set(userId, setTimeout(() => {
       this.offline.delete(userId);
       if (this.lobby.isOnline(userId)) return;
       this.waiting.delete(userId);
       this.moving.delete(userId);
       this.lobby.tableOf(p.bot_id)?.disconnect(p.bot_id);
-    }, this.cfg.people.graceMs));
+    }, grace));
+  }
+
+  /** the server restarted while this person was seated: sit them down again as their page returns */
+  private comeBack(userId: string) {
+    const r = this.returning.get(userId);
+    const u = this.db.userById(userId);
+    if (!r || !u) return;
+    this.returning.delete(userId);
+    if (r.until < Date.now()) return;
+    try {
+      this.sit(u);
+      const p = this.db.player(userId)!;
+      const t = this.lobby.tableOf(p.bot_id);
+      if (!t) return;
+      if (r.fast && t.fastFor(p.bot_id) !== null) this.fast(u, true);
+      this.onReturn?.(t.id);
+      // (their page starts watching the table only after this)
+      setTimeout(() => { if (!this.closed) this.notify(userId, 'returned'); }, 500);
+    } catch { /* no chips or no room: the page offers Sit down as usual */ }
   }
 
   // ------------------------------------------------------------------ tables
@@ -310,7 +356,14 @@ export class People {
       if (t) this.place(userId, this.db.bot(p.bot_id)!, t);
     }
 
+    for (const [userId, r] of [...this.returning]) if (r.until < Date.now()) {
+      this.returning.delete(userId);
+      this.db.updatePlayer(userId, { seat_state: null });
+    }
+
     const tables = this.lobby.roomTables('people');
+    const wanted = new Set(this.waiting.values());
+    for (const t of tables) t.setCompany(wanted.has(t.id));
     const used = tables.filter((t) => t.peopleCount > 0);
     const people = used.reduce((a, t) => a + t.peopleCount, 0) + this.waiting.size;
     const need = Math.max(1, Math.ceil(people / this.seats));
@@ -318,10 +371,10 @@ export class People {
       // the table with the fewest people (the newest on a tie) sends one person to the fullest one
       const src = [...used].sort((a, b) => a.peopleCount - b.peopleCount || tables.indexOf(b) - tables.indexOf(a))[0];
       const dst = this.pickTable(src, false);
-      const who = src.snapshot().seats.filter((s) => s.human).pop();
+      const who = src.snapshot().seats.filter((s) => s.human && s.botConnected && !s.leaving && this.lobby.isOnline(s.ownerId)).pop();
       if (dst && dst.peopleCount > 0 && who) {
         this.moving.set(who.ownerId, dst.id);
-        this.lobby.leave(who.botId, 'moving');
+        this.lobby.leave(who.botId, 'moving', true);
         this.notify(who.ownerId, 'moving');
       }
     }
@@ -333,11 +386,16 @@ export class People {
   // ------------------------------------------------------------------ chips and ELO
   private settle(rec: HandRecord) {
     if (this.lobby.tables.get(rec.tableId)?.room !== 'people') return;
+    for (const id of this.db.tx(() => this.settleHand(rec))) this.notify(id, 'hand');
+  }
+
+  /** returns the people who played it */
+  private settleHand(rec: HandRecord): string[] {
     const humans = rec.players.flatMap((x) => {
       const p = this.db.playerByBot(x.botId);
       return p ? [{ x, id: p.user_id }] : [];
     });
-    if (!humans.length) return;
+    if (!humans.length) return [];
     const now = Date.now();
     for (const h of humans) {
       const p = this.db.player(h.id)!;
@@ -374,6 +432,6 @@ export class People {
       this.db.updatePlayer(h.id, { next_milestone: p.next_milestone * 2 ** n });
       if (gain > 0) this.db.addElo(h.id, gain, 'double', rec.handId, `stack passed ${p.next_milestone * 2 ** (n - 1)}`);
     }
-    for (const h of humans) this.notify(h.id, 'hand');
+    return humans.map((h) => h.id);
   }
 }

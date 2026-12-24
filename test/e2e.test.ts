@@ -8,6 +8,7 @@ import WebSocket from 'ws';
 import { createApp, type App } from '../src/server/app';
 import { loadConfig } from '../src/server/config';
 import { createMailer } from '../src/server/mailer';
+import { confirmMail, verifyToken } from './helpers';
 import { authProof, encodeMove, uploadSignature } from '../shared/movePacket';
 import { runBot } from '../examples/bot';
 import type { BotServerMsg, WatchEvent } from '../shared/protocol';
@@ -62,14 +63,18 @@ describe('server end to end', () => {
       expect(r.json.token).toBeUndefined();
       // not verified yet: no login
       expect((await api('/api/login', { body: { email, password: 'correct horse' } })).json.error).toBe('not_verified');
-      const mail = app.mailer.outbox.findLast((m) => m.to === email)!;
-      const link = mail.text.match(/\/api\/verify\?token=[0-9a-f]+/)![0];
-      const v = await fetch(base + link, { redirect: 'manual' });
+      const token = verifyToken(app, email);
+      // opening the link confirms nothing (mail scanners do that): it leads to the page
+      const v = await fetch(`${base}/api/verify?token=${token}`, { redirect: 'manual' });
       expect(v.status).toBe(302);
-      expect(v.headers.get('location')).toBe('/#account?verify=ok');
-      expect(v.headers.get('set-cookie')).toContain('HttpOnly');
-      // the link is single use
-      expect((await fetch(base + link, { redirect: 'manual' })).headers.get('location')).toContain('expired');
+      expect(v.headers.get('location')).toBe(`/#account?confirm=${token}`);
+      expect(v.headers.get('set-cookie')).toBeNull();
+      expect((await api('/api/login', { body: { email, password: 'correct horse' } })).json.error).toBe('not_verified');
+      // from another browser than the one that signed up, only the password confirms it
+      expect((await api('/api/verify', { body: { token } })).json.error).toBe('need_password');
+      expect((await api('/api/verify', { body: { token, password: 'not mine' } })).status).toBe(401);
+      await confirmMail(app, base, email);
+      expect((await api('/api/verify', { body: { token, password: 'correct horse' } })).json.error).toBe('already');
       const login = await api('/api/login', { body: { email: email.toUpperCase(), password: 'correct horse' } });
       expect(login.status).toBe(200);
       users[name] = login.json.token;

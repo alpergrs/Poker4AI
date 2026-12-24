@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { createApp, type App } from '../src/server/app';
 import { loadConfig } from '../src/server/config';
 import { createMailer } from '../src/server/mailer';
+import { confirmMail } from './helpers';
 import { runBot } from '../examples/bot';
 import type { BotServerMsg } from '../shared/protocol';
 
@@ -41,8 +42,7 @@ afterAll(async () => {
 async function owner(name: string) {
   const email = `${name.toLowerCase()}@example.test`;
   await fetch(base + '/api/signup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, name, password: 'correct horse' }) });
-  const link = app.mailer.outbox.findLast((m) => m.to === email)!.text.match(/\/api\/verify\?token=[0-9a-f]+/)![0];
-  await fetch(base + link, { redirect: 'manual' });
+  await confirmMail(app, base, email);
   const login = await (await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password: 'correct horse' }) })).json() as any;
   const r = await (await fetch(base + '/api/bots', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${login.token}` }, body: JSON.stringify({ name: name + 'Bot' }) })).json() as any;
   return { botId: r.bot.botId as string, secret: r.secret as string };
@@ -102,9 +102,10 @@ describe('house bots', () => {
   it('two bots that sit down together wait for the house bots before the first hand', async () => {
     const url = base.replace('http', 'ws') + '/bot';
     const starts: { at: number; players: number }[] = [];
+    const [one, two] = [await owner('PairOne'), await owner('PairTwo')];
     const t0 = Date.now();
-    running.push(runBot({ url, ...(await owner('PairOne')), tableId: 't1', log: () => {}, onMessage: (m) => { if (m.type === 'hand_start') starts.push({ at: Date.now(), players: m.players.length }); } }));
-    running.push(runBot({ url, ...(await owner('PairTwo')), tableId: 't1', log: () => {} }));
+    running.push(runBot({ url, ...one, tableId: 't1', log: () => {}, onMessage: (m) => { if (m.type === 'hand_start') starts.push({ at: Date.now(), players: m.players.length }); } }));
+    running.push(runBot({ url, ...two, tableId: 't1', log: () => {} }));
     await until(() => starts.length > 0);
     // no heads-up hand in the meantime: the first hand is dealt to all five, after the delay
     expect(starts[0].players).toBe(5);

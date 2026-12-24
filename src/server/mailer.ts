@@ -15,6 +15,8 @@ export function createMailer(env: NodeJS.ProcessEnv = process.env, quiet = false
         host: env.SMTP_HOST,
         port: Number(env.SMTP_PORT || 587),
         secure: Number(env.SMTP_PORT) === 465,
+        // a mail server that does not answer must not keep a sign-up waiting for minutes
+        connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 20_000,
         ...(env.SMTP_USER ? { auth: { user: env.SMTP_USER, pass: env.SMTP_PASS ?? '' } } : {}),
       })
     : null;

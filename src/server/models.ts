@@ -31,8 +31,8 @@ const ALLOWED_EXTENSIONS = new Set([
 interface Gltf {
   asset?: { version?: string };
   buffers?: { uri?: string; byteLength: number }[];
-  bufferViews?: { buffer: number; byteOffset?: number; byteLength: number }[];
-  accessors?: { count: number; min?: number[]; max?: number[] }[];
+  bufferViews?: { buffer: number; byteOffset?: number; byteLength: number; byteStride?: number }[];
+  accessors?: { count: number; type?: string; componentType?: number; byteOffset?: number; bufferView?: number; sparse?: unknown; min?: number[]; max?: number[] }[];
   meshes?: { primitives: { mode?: number; indices?: number; attributes: Record<string, number> }[] }[];
   nodes?: { mesh?: number }[];
   materials?: unknown[];
@@ -61,7 +61,19 @@ function imageSize(b: Buffer): { width: number; height: number } | null {
   return null;
 }
 
+const PARTS: Record<string, number> = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT2: 4, MAT3: 9, MAT4: 16 };
+const BYTES: Record<number, number> = { 5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4 };
+/** pictures in one model: more than its materials could use */
+const MAX_IMAGES = 40;
+/** bytes a browser would fill with zeros for accessors that carry no data */
+const MAX_EMPTY = 16 * 1024 * 1024;
+
+/** a file that is not even shaped like a model is refused like any other, never an error of the server */
 export function checkGlb(buf: Buffer, lim: ModelLimits): ModelCheck {
+  try { return check(buf, lim); } catch { return { ok: false, error: 'the file is damaged: its description does not make sense' }; }
+}
+
+function check(buf: Buffer, lim: ModelLimits): ModelCheck {
   const fail = (error: string): ModelCheck => ({ ok: false, error });
   if (buf.length > lim.maxBytes) return fail(`file is ${buf.length} bytes; the limit is ${lim.maxBytes}`);
   if (buf.length < 20 || buf.readUInt32LE(0) !== 0x46546c67) return fail('not a .glb file (magic "glTF" missing)');
@@ -94,6 +106,25 @@ export function checkGlb(buf: Buffer, lim: ModelLimits): ModelCheck {
   if (materials > lim.maxMaterials) return fail(`${materials} materials; the limit is ${lim.maxMaterials}`);
 
   const acc = json.accessors ?? [];
+  // Every list of numbers must really be in the file. A browser makes room for whatever count is
+  // written here, so a tiny file could otherwise ask every spectator for gigabytes.
+  let empty = 0;
+  for (const a of acc) {
+    const v = a.bufferView === undefined ? undefined : json.bufferViews?.[a.bufferView];
+    const item = (PARTS[a.type ?? ''] ?? 0) * (BYTES[a.componentType ?? 0] ?? 0);
+    if (!Number.isInteger(a.count) || a.count < 1 || !item) return fail('an accessor has no valid count or type');
+    if (a.sparse !== undefined && !((a.sparse as { count?: number } | null)?.count! <= a.count)) return fail('a sparse accessor has no valid count');
+    // (allowed without data of its own, e.g. shape keys: zeros, but not many of them)
+    if (a.bufferView === undefined) {
+      empty += a.count * item;
+      if (empty > MAX_EMPTY) return fail('too much geometry without data');
+      continue;
+    }
+    if (!v || !bin || !Number.isInteger(v.byteLength) || v.byteLength < 0 || (v.byteOffset ?? 0) < 0 || (v.byteOffset ?? 0) + v.byteLength > bin.length) return fail('an accessor points outside the file');
+    const stride = v.byteStride ?? item;
+    if ((a.byteOffset ?? 0) < 0 || stride < 1 || (a.byteOffset ?? 0) + stride * (a.count - 1) + item > v.byteLength) return fail('an accessor points outside the file');
+  }
+  if ((json.images?.length ?? 0) > MAX_IMAGES) return fail(`${json.images!.length} images; the limit is ${MAX_IMAGES}`);
   const meshTris = (json.meshes ?? []).map((m) =>
     m.primitives.reduce((sum, p) => {
       const mode = p.mode ?? 4;
@@ -111,6 +142,7 @@ export function checkGlb(buf: Buffer, lim: ModelLimits): ModelCheck {
   for (const m of json.meshes ?? []) {
     for (const p of m.primitives) {
       const a = acc[p.attributes.POSITION];
+      if (a && a.count > lim.maxTriangles * 3) return fail(`${a.count} points; the limit is ${lim.maxTriangles * 3}`);
       if (!a?.min || !a?.max) return fail('POSITION accessors must have min and max');
       for (let i = 0; i < 3; i++) extent = Math.max(extent, a.max[i] - a.min[i]);
     }

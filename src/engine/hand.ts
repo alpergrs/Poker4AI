@@ -47,7 +47,7 @@ export function newDeck(): Card[] {
   return d;
 }
 
-type HandEvent = Extract<WatchEvent, { type: 'action' | 'street' | 'showdown' | 'hand_end' }>;
+type HandEvent = Extract<WatchEvent, { type: 'action' | 'street' | 'reveal' | 'showdown' | 'hand_end' }>;
 
 export class Hand {
   readonly players: HP[];
@@ -96,6 +96,8 @@ export class Hand {
   }
 
   private live() { return this.players.filter((p) => !p.folded); }
+  /** the most any other player still in the hand has put in on this street */
+  private bestOther(p: HP) { return Math.max(0, ...this.live().filter((q) => q !== p).map((q) => q.bet)); }
   private canAct() { return this.players.filter((p) => !p.folded && !p.allIn); }
   get pot() { return this.players.reduce((a, p) => a + p.contrib, 0); }
   get sbPosition() { return this.sbSeat; }
@@ -145,9 +147,10 @@ export class Hand {
   private openRound(first: number) {
     for (const p of this.players) p.actedSinceFull = false;
     this.pending = new Set(this.canAct().map((p) => p.seat));
-    // nobody needs to act if at most one player can act and his bet is already matched
+    // nobody needs to act if at most one player can act and nobody has bet more than he has
+    // (a big blind who is all-in for less than the blind does not make him add chips)
     const can = this.canAct();
-    if (can.length === 0 || (can.length === 1 && can[0].bet >= this.currentBet)) {
+    if (can.length === 0 || (can.length === 1 && can[0].bet >= this.bestOther(can[0]))) {
       this.pending.clear();
     }
     if (this.pending.size === 0) {
@@ -165,7 +168,10 @@ export class Hand {
     const toCall = Math.min(this.currentBet - p.bet, p.stack);
     const maxRaiseTo = p.bet + p.stack;
     const othersCanAct = this.canAct().some((q) => q !== p);
-    const canRaise = !p.actedSinceFull && maxRaiseTo > this.currentBet && othersCanAct;
+    // after acting, only a full raise opens the betting again: one, or several short all-ins that
+    // together come to one
+    const reopened = !p.actedSinceFull || this.currentBet - p.bet >= this.minRaise;
+    const canRaise = reopened && maxRaiseTo > this.currentBet && othersCanAct;
     return {
       seat: p.seat,
       toCall,
@@ -243,13 +249,40 @@ export class Hand {
     }
     // a lone remaining actor whose bet is matched has nothing to do
     const can = this.canAct();
-    if (this.pending.size === 1 && can.length === 1 && can[0].bet >= this.currentBet) this.pending.clear();
+    if (this.pending.size === 1 && can.length === 1 && can[0].bet >= this.bestOther(can[0])) this.pending.clear();
     if (this.pending.size === 0) {
       this.state = 'between';
       this.toAct = -1;
       return;
     }
     this.toAct = this.after(this.toAct).find((q) => this.pending.has(q.seat))!.seat;
+  }
+
+  private revealed = false;
+  /** the board is running out after an all-in */
+  get isRunout() { return this.revealed; }
+  /** the betting is over with cards still to come: every hand goes face up before they are dealt */
+  get mustReveal() {
+    return this.state === 'between' && !this.revealed && this.street !== 'river' && this.live().length > 1 && this.canAct().length <= 1;
+  }
+  reveal() {
+    if (!this.mustReveal) return;
+    this.revealed = true;
+    // chips nobody could call go back first, so the pot shown during the run-out is what is played for
+    const back = this.returnUncalled();
+    this.out.push({ type: 'reveal', handId: this.handId, reveals: this.live().map((p) => ({ seat: p.seat, cards: [p.hole[0], p.hole[1]] })), pot: this.pot, ...(back ? { back } : {}) });
+  }
+
+  /** the part of the biggest bet that nobody matched goes back to its player */
+  private returnUncalled() {
+    const [top, second] = [...this.players].sort((a, b) => b.contrib - a.contrib);
+    const amount = top.contrib - second.contrib;
+    if (amount <= 0) return undefined;
+    top.contrib -= amount;
+    top.stack += amount;
+    top.bet -= Math.min(amount, top.bet);
+    if (top.stack > 0) top.allIn = false;
+    return { seat: top.seat, amount, betTotal: top.bet, stack: top.stack };
   }
 
   /** Deal the next street (or settle the showdown) after a betting round. */
@@ -271,15 +304,7 @@ export class Hand {
   private finish() {
     this.state = 'done';
     this.toAct = -1;
-    // return an uncalled bet
-    const sorted = [...this.players].sort((a, b) => b.contrib - a.contrib);
-    const back = sorted[0].contrib - sorted[1].contrib;
-    if (back > 0) {
-      sorted[0].contrib -= back;
-      sorted[0].stack += back;
-      sorted[0].bet -= Math.min(back, sorted[0].bet);
-      if (sorted[0].stack > 0) sorted[0].allIn = false;
-    }
+    this.returnUncalled();
     const live = this.live();
     if (live.length === 1) {
       this.pots = [{ amount: this.pot, winners: [{ seat: live[0].seat, amount: this.pot }] }];

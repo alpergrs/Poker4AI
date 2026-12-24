@@ -71,11 +71,6 @@ export class Lobby {
     for (const w of ws) this.watch(w, to.id);
   }
 
-  /** a private event to one account's pages that watch this table */
-  toUser(tableId: string, userId: string, ev: WatchEvent) {
-    for (const w of this.watchers.get(tableId) ?? []) if (w.userId === userId) w.send(ev);
-  }
-
   // ------------------------------------------------------------------ the rail (people tables)
   private railSent = new Map<string, string>();
 
@@ -129,9 +124,12 @@ export class Lobby {
         for (const w of this.watchers.get(tableId) ?? []) if (w.userId === ownerId) w.send(ev);
       },
       ownerOnline: (ownerId) => this.isOnline(ownerId),
+      siteOwned: (ownerId) => ownerId === this.houseUserId,
       handComplete: (rec) => {
-        this.db.saveHand(rec);
-        this.onHandComplete?.(rec);
+        // one record that cannot be written must not stop the table (or the chips from being booked)
+        try { this.db.saveHand(rec); } catch (e) { console.error(`hand ${rec.handId} was not saved:`, e); }
+        this.board = undefined;
+        try { this.onHandComplete?.(rec); } catch (e) { console.error(`hand ${rec.handId} was not settled:`, e); }
       },
       rebuy: (botId) => this.db.addRebuy(botId),
       seatChanged: () => {
@@ -169,9 +167,14 @@ export class Lobby {
   /** a bot authenticated on a socket; an older connection of the same bot is replaced */
   attachBot(botId: string, conn: Conn) {
     const old = this.botConns.get(botId);
-    if (old && old !== conn) old.send({ type: 'error', code: 'replaced', message: 'this bot connected again from somewhere else', fatal: true } satisfies BotServerMsg);
     this.botConns.set(botId, conn);
+    if (old && old !== conn) {
+      old.send({ type: 'error', code: 'replaced', message: 'this bot connected again from somewhere else', fatal: true } satisfies BotServerMsg);
+      old.close?.();
+    }
   }
+  /** is this still the bot's connection (not one that was replaced)? */
+  isCurrent(botId: string, conn: Conn) { return this.botConns.get(botId) === conn; }
 
   /** end a bot's connection (e.g. its secret was rotated); its seat is held as for any disconnect */
   kickBot(botId: string, code: string, message: string) {
@@ -193,7 +196,6 @@ export class Lobby {
     return id ? this.tables.get(id) : undefined;
   }
 
-  /** seat a bot: at its current table (reconnect), a requested table, or the fullest table with room */
   /** how many of this owner's bots sit at a table */
   private ownerCount(t: Table, ownerId: string) {
     let n = 0;
@@ -201,6 +203,7 @@ export class Lobby {
     return n;
   }
 
+  /** seat a bot: at its current table (reconnect), a requested table, or the fullest table with room */
   join(b: BotRow, tableId?: string, want?: number): { table: Table; seat: number } | { error: string } {
     const id = this.identity(b);
     const admin = !!this.db.userById(b.user_id)?.is_admin || b.user_id === this.houseUserId;
@@ -221,7 +224,7 @@ export class Lobby {
         // a real bot wants this table: a house bot makes room (it stands up after the current hand)
         const houseSeat = !house && table.snapshot().seats.filter((s) => s.ownerId === this.houseUserId).pop();
         if (houseSeat) {
-          table.leave(houseSeat.botId, 'made room');
+          table.leave(houseSeat.botId, 'made room', true);
           return { error: `${tableId} is full; a house bot stands up after this hand to make room, send join again in a few seconds` };
         }
         return { error: `${tableId} is full` };
@@ -257,8 +260,8 @@ export class Lobby {
     return { table, seat };
   }
 
-  leave(botId: string, reason = 'left') {
-    this.tableOf(botId)?.leave(botId, reason);
+  leave(botId: string, reason = 'left', playOn = false) {
+    this.tableOf(botId)?.leave(botId, reason, playOn);
   }
 
   /** bot settings changed (character, model, name): update the seat if seated */
@@ -269,12 +272,15 @@ export class Lobby {
   }
 
   // ------------------------------------------------------------------ spectators & presence
+  /** how many pages show this table */
+  watching(tableId: string) { return this.watchers.get(tableId)?.size ?? 0; }
+
   isOnline(userId: string) {
     return userId === this.houseUserId || (this.ownerConns.get(userId) ?? 0) > 0;
   }
 
   watch(conn: WatchConn, tableId: string) {
-    const t = this.tables.get(tableId) ?? this.tables.get('t1')!;
+    const t = this.tables.get(tableId) ?? this.tables.get(tableId.startsWith('p') ? 'p1' : 't1')!;
     const from = conn.tableId;
     this.watchers.get(conn.tableId)?.delete(conn);
     conn.tableId = t.id;
@@ -314,9 +320,19 @@ export class Lobby {
     }
   }
 
+  /**
+   * The bot leaderboard adds up every hand ever played, and pages ask for it often: the last answer
+   * is used again until another hand ends, and while it is slow to work out, for 30 seconds.
+   */
+  private board?: ReturnType<Db['leaderboard']>;
+  private boardSlow?: { rows: ReturnType<Db['leaderboard']>; until: number };
   leaderboard(): LeaderRow[] {
-    return this.db.leaderboard()
-      .filter((r) => r.ownerId !== this.houseUserId)
-      .map(({ ownerId, ...r }) => ({ ...r, ownerOnline: this.isOnline(ownerId) }));
+    let rows = this.board ?? (this.boardSlow && this.boardSlow.until > Date.now() ? this.boardSlow.rows : undefined);
+    if (!rows) {
+      const t0 = performance.now();
+      rows = this.board = this.db.leaderboard(100, this.houseUserId);
+      this.boardSlow = performance.now() - t0 > 15 ? { rows, until: Date.now() + 30_000 } : undefined;
+    }
+    return rows.map(({ ownerId, ...r }) => ({ ...r, ownerOnline: this.isOnline(ownerId) }));
   }
 }

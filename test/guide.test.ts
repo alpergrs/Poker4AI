@@ -10,11 +10,12 @@ import type { AddressInfo } from 'node:net';
 import { createApp, type App } from '../src/server/app';
 import { loadConfig } from '../src/server/config';
 import { createMailer } from '../src/server/mailer';
+import { confirmMail } from './helpers';
 import { authProof, encodeMove } from '../shared/movePacket';
 import { runBot } from '../examples/bot';
 
 const root = path.resolve(__dirname, '..');
-const guide = readFileSync(path.join(root, 'docs/BOT_GUIDE.md'), 'utf8');
+const guide = readFileSync(path.join(root, 'docs/BOT_GUIDE.md'), 'utf8').replace(/\r/g, ''); // (git may write Windows line ends)
 
 /** the code block of a language inside a numbered section, e.g. section 11, ```js */
 function example(section: number, lang: string): string {
@@ -82,8 +83,7 @@ async function newBot(name: string) {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body),
   })).json() as any;
   await post('/api/signup', { email, name, password: 'correct horse' });
-  const link = app.mailer.outbox.findLast((m) => m.to === email)!.text.match(/\/api\/verify\?token=[0-9a-f]+/)![0];
-  await fetch(base + link, { redirect: 'manual' });
+  await confirmMail(app, base, email);
   const { token } = await post('/api/login', { email, password: 'correct horse' });
   const r = await post('/api/bots', { name: name + 'Bot' }, token);
   return { botId: r.bot.botId as string, secret: r.secret as string };

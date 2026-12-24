@@ -1,6 +1,6 @@
 import http from 'node:http';
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { BotClientMsg, BotServerMsg } from '../../shared/protocol';
@@ -14,28 +14,44 @@ import { createMailer, type Mailer } from './mailer';
 import { House } from './house';
 import { People, PlayError } from './people';
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.0';
 
 class HttpError extends Error {
   constructor(readonly status: number, message: string, readonly code = 'error') { super(message); }
 }
 
+/** bot names: plain letters */
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 _.\-]{1,22}[A-Za-z0-9]$/;
+/** people's names: letters with their accents too (Ayşe, Gökhan, José) */
+const PERSON_RE = /^[\p{Script=Latin}0-9][\p{Script=Latin}0-9 _.\-]{1,22}[\p{Script=Latin}0-9]$/u;
+/** names that look alike count as the same one: Gökhan, GOKHAN, gokhan */
+const plain = (name: string) => name.normalize('NFKD').replace(/\p{M}/gu, '').replace(/ı/g, 'i').toLowerCase();
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
   '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8',
-  '.md': 'text/markdown; charset=utf-8', '.glb': 'model/gltf-binary', '.woff2': 'font/woff2',
+  '.md': 'text/markdown; charset=utf-8', '.glb': 'model/gltf-binary', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json',
 };
 
-function hashPassword(pw: string) {
+// off the main thread: a hash takes tens of milliseconds, and the tables run on that thread
+let hashing = 0;
+const derive = (pw: string, salt: Buffer) => new Promise<Buffer>((resolve, reject) => {
+  // a flood of sign-ins waits outside instead of filling the queue
+  if (hashing >= 24) return reject(new HttpError(503, 'too busy just now: try again in a moment', 'busy'));
+  hashing++;
+  scrypt(pw, salt, 32, (e, k) => { hashing--; if (e) reject(e); else resolve(k); });
+});
+async function hashPassword(pw: string) {
   const salt = randomBytes(16);
-  return `scrypt$${salt.toString('hex')}$${scryptSync(pw, salt, 32).toString('hex')}`;
+  return `scrypt$${salt.toString('hex')}$${(await derive(pw, salt)).toString('hex')}`;
 }
-function checkPassword(pw: string, stored: string) {
+async function checkPassword(pw: string, stored: string) {
   const [, salt, hash] = stored.split('$');
-  const h = scryptSync(pw, Buffer.from(salt, 'hex'), 32);
-  return timingSafeEqual(h, Buffer.from(hash, 'hex'));
+  const want = Buffer.from(hash ?? '', 'hex');
+  const h = await derive(pw, Buffer.from(salt ?? '', 'hex'));
+  return h.length === want.length && timingSafeEqual(h, want);
 }
+/** checked when the email is unknown, so a login takes as long either way */
+const NO_USER = `scrypt$${'00'.repeat(16)}$${'00'.repeat(32)}`;
 const id = (prefix: string, bytes = 6) => prefix + randomBytes(bytes).toString('hex');
 
 function readBody(req: http.IncomingMessage, limit: number): Promise<Buffer> {
@@ -44,10 +60,10 @@ function readBody(req: http.IncomingMessage, limit: number): Promise<Buffer> {
     let n = 0;
     req.on('data', (c: Buffer) => {
       n += c.length;
-      if (n > limit) {
-        reject(new HttpError(413, `body is larger than ${limit} bytes`, 'too_large'));
-        req.destroy();
-      } else chunks.push(c);
+      // too much: say so, and let the rest run by unread (cutting the line would lose the answer)
+      if (n > limit) { chunks.length = 0; reject(new HttpError(413, `that is larger than ${limit >= 1048576 ? `${Math.floor(limit / 1048576)} MB` : `${limit} bytes`}`, 'too_large')); }
+      else chunks.push(c);
+      if (n > limit + 100 * 1048576) req.destroy();
     });
     req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
@@ -68,9 +84,33 @@ async function readJson(req: http.IncomingMessage): Promise<Record<string, unkno
 function cookie(req: http.IncomingMessage, name: string) {
   for (const part of (req.headers.cookie ?? '').split(';')) {
     const [k, ...v] = part.trim().split('=');
-    if (k === name) return decodeURIComponent(v.join('='));
+    if (k !== name) continue;
+    try { return decodeURIComponent(v.join('=')); } catch { return undefined; }
   }
   return undefined;
+}
+
+/** the address of a request; undefined when it is not a valid one (like "//") */
+function urlOf(req: http.IncomingMessage): URL | undefined {
+  try { return new URL(req.url ?? '/', 'http://x'); } catch { return undefined; }
+}
+
+/** counts events per key in a sliding window, e.g. failed sign-ins per address */
+class Limiter {
+  private seen = new Map<string, number[]>();
+  constructor(private max: number, private windowMs: number) {}
+  private recent(key: string) {
+    const from = Date.now() - this.windowMs;
+    const list = (this.seen.get(key) ?? []).filter((t) => t > from);
+    if (list.length) this.seen.set(key, list); else this.seen.delete(key);
+    return list;
+  }
+  /** too many already */
+  full(key: string) { return this.recent(key).length >= this.max; }
+  add(key: string) { this.seen.set(key, [...this.recent(key), Date.now()]); }
+  clear(key: string) { this.seen.delete(key); }
+  /** forget keys with nothing recent */
+  sweep() { for (const k of [...this.seen.keys()]) this.recent(k); }
 }
 
 export interface App {
@@ -85,21 +125,39 @@ export interface App {
 
 const EMAIL_RE = /^[^\s@<>()",;:]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,}$/;
 const VERIFY_TTL = 48 * 3600_000;
+const RESET_TTL = 2 * 3600_000;
+const SESSION_DAYS = 30;
+/** bytes waiting for one reader before the server gives up on them */
+const MAX_QUEUE = 1024 * 1024;
 
 export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai.db'), mailer: Mailer = createMailer()): App {
   const db = new Db(dbFile);
   const lobby = new Lobby(cfg, db);
   const house = new House(cfg, db, lobby);
   const people = new People(cfg, db, lobby);
+  people.onReturn = (tableId) => { house.startNow(tableId); };
   const modelDir = path.join(cfg.dataDir, 'models');
   mkdirSync(modelDir, { recursive: true });
   const nonces = new Map<string, number>(); // upload nonces -> expiry
-  const signups = new Map<string, number[]>(); // ip -> recent signup times
+  const signups = new Limiter(20, 3600_000); // per address
+  // failed sign-ins: per address, and per account from one address (never per account alone, or
+  // anybody could lock a player out of their own account)
+  const loginsByIp = new Limiter(30, 15 * 60_000);
+  const loginsHere = new Limiter(10, 15 * 60_000);
+  const resets = new Limiter(3, 3600_000); // reset mails per account
+  const uploads = new Limiter(20, 3600_000); // 3D models per bot
+  /** delete a model file no bot uses any more */
+  const dropModel = (hash: string | null) => {
+    if (hash && !db.modelUsed(hash)) rmSync(path.join(modelDir, hash + '.glb'), { force: true });
+  };
 
-  const userOf = (req: http.IncomingMessage): UserRow | undefined => {
+  const tokenOf = (req: http.IncomingMessage) => {
     const auth = req.headers.authorization;
-    const token = auth?.startsWith('Bearer ') ? auth.slice(7).trim() : cookie(req, 'p4ai_session');
-    return token ? db.sessionUser(token) : undefined;
+    return auth?.startsWith('Bearer ') ? auth.slice(7).trim() : cookie(req, 'p4ai_session');
+  };
+  const userOf = (req: http.IncomingMessage): UserRow | undefined => {
+    const token = tokenOf(req);
+    return token ? db.sessionUser(token, Date.now() - SESSION_DAYS * 86400_000) : undefined;
   };
   const needUser = (req: http.IncomingMessage) => {
     const u = userOf(req);
@@ -111,19 +169,36 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
     if (!u.is_admin) throw new HttpError(403, 'admins only', 'forbidden');
     return u;
   };
-  const sendVerification = async (u: UserRow): Promise<boolean> => {
+  const sendMail = (u: UserRow, subject: string, text: string): Promise<boolean> =>
+    mailer.send({ to: u.email, subject, text }).then(() => true, (e) => {
+      const x = e as Error & { code?: string; response?: string };
+      console.error(`mail to ${u.email} failed: ${[x.code, x.response, x.message].filter(Boolean).join(' · ') || String(e)}`);
+      return false;
+    });
+  const sendVerification = (u: UserRow) => {
     const token = randomBytes(24).toString('hex');
     db.updateUser(u.id, { verify_token: token, verify_expires: Date.now() + VERIFY_TTL });
-    return mailer.send({
-      to: u.email,
-      subject: 'Confirm your Poker4AI account',
-      text: `Hi ${u.name},\n\nconfirm your email to start using Poker4AI:\n${cfg.publicUrl}/api/verify?token=${token}\n\nThe link works for 48 hours. If you did not sign up, ignore this mail.`,
-    }).then(() => true, (e) => { const x = e as Error & { code?: string; response?: string }; console.error(`mail to ${u.email} failed: ${[x.code, x.response, x.message].filter(Boolean).join(' · ') || String(e)}`); return false; });
+    return sendMail(u, 'Confirm your Poker4AI account',
+      `Hi ${u.name},\n\nconfirm your email to start using Poker4AI:\n${cfg.publicUrl}/api/verify?token=${token}\n\nThe link works for 48 hours. If you did not sign up, ignore this mail: without your click nothing happens.`);
   };
-  const ownBot = (req: http.IncomingMessage, botId: string) => {
+  const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+  /** the email belongs to them: the account can be used, and listed admins become admins */
+  const confirmed = (u: UserRow) => {
+    db.updateUser(u.id, { verified: 1, is_admin: cfg.adminEmails.includes(u.email.toLowerCase()) ? 1 : u.is_admin });
+    return db.userById(u.id)!;
+  };
+  const sendReset = (u: UserRow) => {
+    const token = randomBytes(24).toString('hex');
+    db.setReset(u.id, sha(token), Date.now() + RESET_TTL);
+    // the token sits after the #, so it is never sent to a server or a log by opening the link
+    return sendMail(u, 'Set a new Poker4AI password',
+      `Hi ${u.name},\n\nset a new password for Poker4AI here:\n${cfg.publicUrl}/#account?reset=${token}\n\nThe link works once, for 2 hours. If you did not ask for it, ignore this mail: your password stays as it is.`);
+  };
+  /** `seatToo`: also the person's own seat at the people tables (only its character can be changed) */
+  const ownBot = (req: http.IncomingMessage, botId: string, seatToo = false) => {
     const u = needUser(req);
     const b = db.bot(botId);
-    if (!b || b.user_id !== u.id) throw new HttpError(404, 'no such bot of yours', 'not_found');
+    if (!b || b.user_id !== u.id || (b.kind === 'player' && !seatToo)) throw new HttpError(404, 'no such bot of yours', 'not_found');
     return b;
   };
   const publicBot = (b: BotRow) => ({
@@ -142,11 +217,17 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
   };
   // over https the session cookie must never travel over plain http
   const secure = cfg.publicUrl.startsWith('https://') ? '; Secure' : '';
+  const sessionCookie = (res: http.ServerResponse, token: string) =>
+    res.setHeader('Set-Cookie', `p4ai_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}${secure}`);
   const session = (res: http.ServerResponse, u: UserRow) => {
     const token = randomBytes(32).toString('hex');
     db.createSession(token, u.id);
-    res.setHeader('Set-Cookie', `p4ai_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${30 * 86400}${secure}`);
+    sessionCookie(res, token);
     return { user: publicUser(u), token };
+  };
+  const checkNewPassword = (password: string) => {
+    if (password.length < 8) throw new HttpError(400, 'password must be at least 8 characters', 'bad_password');
+    if (password.length > 200) throw new HttpError(400, 'password must be at most 200 characters', 'bad_password');
   };
   const characterOf = (body: Record<string, unknown>, cur?: BotRow) => {
     const characterId = body.characterId === undefined ? cur?.character_id ?? 'unit7' : String(body.characterId);
@@ -165,24 +246,40 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
 
     if (p === '/api/signup' && m === 'POST') {
       const ip = clientIp(req);
-      const recent = (signups.get(ip) ?? []).filter((t) => t > Date.now() - 3600_000);
-      if (recent.length >= 20) throw new HttpError(429, 'too many sign-ups from this address, try later', 'rate_limited');
+      if (signups.full(ip)) throw new HttpError(429, 'too many sign-ups from this address, try later', 'rate_limited');
       const body = await readJson(req);
-      if (cfg.registrationToken && body.registrationToken !== cfg.registrationToken) throw new HttpError(403, 'a valid registrationToken is required', 'registration_closed');
+      if (cfg.registrationToken && body.registrationToken !== cfg.registrationToken) throw new HttpError(403, 'an invitation code is needed to sign up here', 'registration_closed');
       const email = String(body.email ?? '').trim().toLowerCase();
-      const name = String(body.name ?? '').trim();
+      const name = String(body.name ?? '').normalize('NFC').trim().replace(/ +/g, ' ');
       const password = String(body.password ?? '');
       if (!EMAIL_RE.test(email) || email.length > 254) throw new HttpError(400, 'enter a valid email address', 'bad_email');
-      if (!NAME_RE.test(name)) throw new HttpError(400, 'name: 3-24 letters, digits, space, _ . -', 'bad_name');
-      if (password.length < 8) throw new HttpError(400, 'password must be at least 8 characters', 'bad_password');
-      if (db.userByEmail(email)) throw new HttpError(409, 'an account with this email exists: sign in, or ask for a new verification mail', 'email_taken');
-      if (db.userByName(name)) throw new HttpError(409, 'that name is taken', 'name_taken');
+      if (!PERSON_RE.test(name)) throw new HttpError(400, 'choose a name of 3 to 24 letters or digits (space, dot, _ and - only in between)', 'bad_name');
+      checkNewPassword(password);
+      signups.add(ip);
+      // A sign-up nobody confirmed holds nothing. The same email starts again (only whoever knows the
+      // new password can confirm it), and its name is free for the same browser, or once its link
+      // has expired: somebody who mistyped their email is not locked out by their own name.
+      const mine = cookie(req, 'p4ai_signup');
+      const free = (o: UserRow | undefined, sameEmail: boolean) => {
+        if (o && !o.verified && (sameEmail || (o.verify_expires ?? 0) < Date.now() || (mine && o.signup_hash === sha(mine)))) db.deleteUnconfirmed(o.id);
+      };
+      const byName = () => db.userNames().find((x) => plain(x.name) === plain(name));
+      free(db.userByEmail(email), true);
+      free(db.userById(byName()?.id ?? ''), false);
+      if (db.userByEmail(email)) throw new HttpError(409, 'an account with this email exists: sign in, or set a new password', 'email_taken');
+      if (byName()) throw new HttpError(409, 'that name is taken', 'name_taken');
+      const passHash = await hashPassword(password);
+      // (again: somebody else may have signed up while the password was hashed)
+      if (db.userByEmail(email) || byName()) throw new HttpError(409, 'that email or name was taken just now', 'name_taken');
       const u: UserRow = {
-        id: id('u_'), email, name, pass_hash: hashPassword(password), created: Date.now(),
+        id: id('u_'), email, name, pass_hash: passHash, created: Date.now(),
         verified: 0, is_admin: 0, verify_token: null, verify_expires: null,
       };
       db.createUser(u);
-      signups.set(ip, [...recent, Date.now()]);
+      // the browser that signed up confirms with one click; any other one is asked for the password
+      const browser = randomBytes(24).toString('hex');
+      db.updateUser(u.id, { signup_hash: sha(browser) });
+      res.setHeader('Set-Cookie', `p4ai_signup=${browser}; HttpOnly; SameSite=Lax; Path=/api; Max-Age=${VERIFY_TTL / 1000}${secure}`);
       const sent = await sendVerification(u);
       res.statusCode = 201;
       return {
@@ -191,19 +288,27 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
           : 'Your account is made, but the confirmation mail could not be sent just now. Try "Send the link again" in a minute.',
       };
     }
+    // The mailed link. Opening it changes nothing (mail scanners open every link); it leads to the
+    // page, which asks to confirm with POST.
     if (p === '/api/verify' && m === 'GET') {
-      const u = db.userByVerifyToken(String(url.searchParams.get('token') ?? ''));
-      if (!u || (u.verify_expires ?? 0) < Date.now()) {
-        res.statusCode = 302;
-        res.setHeader('Location', '/#account?verify=expired');
-        return {};
-      }
-      const admin = cfg.adminEmails.includes(u.email.toLowerCase()) ? 1 : u.is_admin;
-      db.updateUser(u.id, { verified: 1, is_admin: admin, verify_token: null, verify_expires: null });
-      session(res, db.userById(u.id)!);
       res.statusCode = 302;
-      res.setHeader('Location', '/#account?verify=ok');
+      res.setHeader('Location', `/#account?confirm=${encodeURIComponent(String(url.searchParams.get('token') ?? ''))}`);
       return {};
+    }
+    if (p === '/api/verify' && m === 'POST') {
+      const body = await readJson(req);
+      const u = db.userByVerifyToken(String(body.token ?? ''));
+      if (!u || (u.verify_expires ?? 0) < Date.now()) throw new HttpError(400, 'this link has expired or was replaced by a newer one', 'bad_token');
+      if (u.verified) throw new HttpError(409, 'your email is confirmed already: sign in', 'already');
+      const here = `verify|${u.id}`;
+      if (loginsHere.full(here)) throw new HttpError(429, 'too many tries: wait 15 minutes, or set a new password', 'rate_limited');
+      const mine = cookie(req, 'p4ai_signup');
+      if (!mine || u.signup_hash !== sha(mine)) {
+        // another browser, or somebody who never signed up: only the password shows it is their account
+        if (body.password === undefined) throw new HttpError(401, `type the password you chose for ${u.name}`, 'need_password');
+        if (!(await checkPassword(String(body.password), u.pass_hash))) { loginsHere.add(here); throw new HttpError(401, 'that is not the password you chose', 'bad_login'); }
+      }
+      return session(res, confirmed(u));
     }
     if (p === '/api/resend-verification' && m === 'POST') {
       const body = await readJson(req);
@@ -214,21 +319,59 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
     }
     if (p === '/api/login' && m === 'POST') {
       const body = await readJson(req);
-      const u = db.userByEmail(String(body.email ?? '').trim().toLowerCase());
-      if (!u || !checkPassword(String(body.password ?? ''), u.pass_hash)) throw new HttpError(401, 'wrong email or password', 'bad_login');
+      const email = String(body.email ?? '').trim().toLowerCase();
+      const ip = clientIp(req);
+      const here = `${email}|${ip}`;
+      if (loginsByIp.full(ip) || loginsHere.full(here)) throw new HttpError(429, 'too many failed sign-ins: wait 15 minutes, or set a new password', 'rate_limited');
+      const u = db.userByEmail(email);
+      if (!(await checkPassword(String(body.password ?? ''), u?.pass_hash ?? NO_USER)) || !u) {
+        loginsByIp.add(ip);
+        loginsHere.add(here);
+        throw new HttpError(401, 'wrong email or password', 'bad_login');
+      }
+      loginsHere.clear(here);
       if (!u.verified) throw new HttpError(403, 'confirm your email first: open the link we sent you', 'not_verified');
       // promote listed admins on login too, so ADMIN_EMAILS can be changed later
       if (!u.is_admin && cfg.adminEmails.includes(u.email.toLowerCase())) db.updateUser(u.id, { is_admin: 1 });
       return session(res, db.userById(u.id)!);
     }
+    if (p === '/api/forgot-password' && m === 'POST') {
+      const body = await readJson(req);
+      const email = String(body.email ?? '').trim().toLowerCase();
+      const u = db.userByEmail(email);
+      // same answer whether or not the address exists; the house account has no mailbox
+      if (u && u.id !== lobby.houseUserId && !resets.full(email)) {
+        resets.add(email);
+        void sendReset(u);
+      }
+      return { ok: true, message: 'If there is an account with that email, a link to set a new password is on its way.' };
+    }
+    if (p === '/api/reset-password' && m === 'POST') {
+      const body = await readJson(req);
+      const password = String(body.password ?? '');
+      checkNewPassword(password);
+      const hash = sha(String(body.token ?? ''));
+      const passHash = await hashPassword(password);
+      const u = db.userByReset(hash, Date.now());
+      if (!u) throw new HttpError(400, 'this link has expired or was already used: ask for a new one', 'bad_token');
+      db.updateUser(u.id, { pass_hash: passHash });
+      db.setReset(u.id, null, null);
+      if (!u.verified) confirmed(u); // the mail reached them, so the address is theirs
+      // whoever knew the old password is signed out everywhere
+      db.deleteSessionsOf(u.id);
+      return session(res, db.userById(u.id)!);
+    }
     if (p === '/api/logout' && m === 'POST') {
-      const t = cookie(req, 'p4ai_session') ?? req.headers.authorization?.slice(7);
+      const t = tokenOf(req);
       if (t) db.deleteSession(t);
       res.setHeader('Set-Cookie', `p4ai_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`);
       return { ok: true };
     }
     if (p === '/api/me') {
       const u = needUser(req);
+      // a session ends 30 days after the last visit, not after the sign-in
+      const token = cookie(req, 'p4ai_session');
+      if (token && db.renewSession(token, Date.now() - 86400_000)) sessionCookie(res, token);
       return { user: publicUser(u), bots: db.botsOf(u.id).map(publicBot), limits: { botsPerTable: u.is_admin ? null : cfg.maxBotsPerOwnerPerTable } };
     }
 
@@ -248,10 +391,10 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
       return { bot: publicBot(b), secret, note: 'store the secret now: it is shown only once' };
     }
     if (seg[1] === 'bots' && seg[2] && seg.length === 3 && m === 'PATCH') {
-      const b = ownBot(req, seg[2]);
+      const b = ownBot(req, seg[2], true);
       const body = await readJson(req);
       const patch: Parameters<Db['updateBot']>[1] = {};
-      if (body.name !== undefined) {
+      if (body.name !== undefined && b.kind !== 'player') {
         const name = String(body.name).trim();
         if (!NAME_RE.test(name)) throw new HttpError(400, 'name: 3-24 letters, digits, space, _ . -', 'bad_name');
         const other = db.botByName(name);
@@ -277,15 +420,16 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
       return { secret, note: 'the old secret stops working now; a connected bot was disconnected' };
     }
     if (seg[1] === 'bots' && seg[3] === 'hands' && m === 'GET') {
-      const limit = Math.min(100, Number(url.searchParams.get('limit') ?? 20) || 20);
+      const limit = Math.max(1, Math.min(100, Math.floor(Number(url.searchParams.get('limit') ?? 20)) || 20));
       if (!db.bot(seg[2])) throw new HttpError(404, 'no such bot', 'not_found');
       return { hands: db.handsOfBot(seg[2], limit) };
     }
 
     if (p === '/api/nonce') {
       const nonce = randomBytes(16).toString('hex');
+      // oldest first: drop the expired ones, and never keep more than a few thousand
+      for (const [k, exp] of nonces) { if (exp >= Date.now() && nonces.size < 5000) break; nonces.delete(k); }
       nonces.set(nonce, Date.now() + 120_000);
-      for (const [k, exp] of nonces) if (exp < Date.now()) nonces.delete(k);
       return { nonce, expiresInMs: 120_000 };
     }
     if (seg[1] === 'bots' && seg[3] === 'model' && m === 'PUT') {
@@ -293,7 +437,10 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
       const b = db.bot(botId);
       if (!b) throw new HttpError(404, 'no such bot', 'not_found');
       const sig = req.headers['x-signature'];
+      if (b.kind === 'player') throw new HttpError(404, 'no such bot', 'not_found');
       if (sig === undefined) ownBot(req, botId); // owner session instead of a bot signature
+      if (uploads.full(botId)) throw new HttpError(429, 'too many uploads for this bot, try again in an hour', 'rate_limited');
+      uploads.add(botId);
       const buf = await readBody(req, cfg.model.maxBytes);
       if (sig !== undefined) {
         const nonce = String(req.headers['x-nonce'] ?? '');
@@ -311,12 +458,14 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
       const file = path.join(modelDir, check.info.sha256 + '.glb');
       if (!existsSync(file)) writeFileSync(file, buf);
       db.updateBot(botId, { model_hash: check.info.sha256 });
+      dropModel(b.model_hash);
       lobby.refreshBot(db.bot(botId)!);
       return { ok: true, modelUrl: `/models/${check.info.sha256}.glb`, model: check.info };
     }
     if (seg[1] === 'bots' && seg[3] === 'model' && m === 'DELETE') {
       const b = ownBot(req, seg[2]);
       db.updateBot(b.id, { model_hash: null });
+      dropModel(b.model_hash);
       lobby.refreshBot(db.bot(b.id)!);
       return { ok: true };
     }
@@ -343,6 +492,7 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
       const b = db.bot(seg[3]);
       if (!b) throw new HttpError(404, 'no such bot', 'not_found');
       db.updateBot(b.id, { model_hash: null });
+      dropModel(b.model_hash);
       lobby.refreshBot(db.bot(b.id)!);
       return { ok: true };
     }
@@ -374,7 +524,7 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
           const t = people.state(u).seat?.tableId;
           if (t) house.startNow(t);
         }
-        else if (seg[2] === 'move') return { ok: true, move: people.move(u, String(body.action ?? ''), Number(body.amount ?? 0)) };
+        else if (seg[2] === 'move') return { ok: true, move: people.move(u, String(body.action ?? ''), Number(body.amount ?? 0), typeof body.handId === 'number' ? body.handId : undefined) };
         else throw new HttpError(404, 'no such endpoint', 'not_found');
       } catch (e) {
         if (e instanceof PlayError) throw new HttpError(e.status, e.message, e.code);
@@ -383,7 +533,7 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
       return playState(u);
     }
 
-    if (p === '/api/limits') return { model: cfg.model, table: { ...cfg.table }, botsPerOwnerPerTable: cfg.maxBotsPerOwnerPerTable };
+    if (p === '/api/limits') return { model: cfg.model, table: { ...cfg.table }, botsPerOwnerPerTable: cfg.maxBotsPerOwnerPerTable, inviteOnly: !!cfg.registrationToken };
     if (p === '/api/tables') return { tables: lobby.summaries() };
     if (p === '/api/leaderboard') return { leaderboard: lobby.leaderboard() };
     if (seg[1] === 'hands' && seg[2]) {
@@ -414,8 +564,13 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
   }
 
   const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url ?? '/', 'http://x');
+    // the site is never shown inside another page, and files are only what they say they are
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'same-origin');
     try {
+      const url = urlOf(req);
+      if (!url) throw new HttpError(400, 'bad address', 'bad_request');
       if (url.pathname.startsWith('/api/')) {
         const out = await api(req, res, url);
         res.setHeader('Content-Type', 'application/json');
@@ -436,9 +591,14 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
         return serveFile(res, f, 'no-cache', url.pathname === '/llms.txt' ? 'text/plain; charset=utf-8' : undefined);
       }
       // the web app
-      const rel = path.normalize(decodeURIComponent(url.pathname)).replace(/^([/\\])+/, '');
+      let asked = '';
+      try { asked = decodeURIComponent(url.pathname); } catch { throw new HttpError(400, 'bad address', 'bad_request'); }
+      const rel = path.normalize(asked).replace(/^([/\\])+/, '');
       let file = path.join(cfg.webDist, rel);
-      if (!file.startsWith(cfg.webDist) || !existsSync(file) || statSync(file).isDirectory()) file = path.join(cfg.webDist, 'index.html');
+      const known = !asked.includes('\0') && file.startsWith(cfg.webDist + path.sep) && existsSync(file) && !statSync(file).isDirectory();
+      // a file of an older build is gone: say so, instead of sending the page in place of a script
+      if (!known && asked.startsWith('/assets/')) throw new HttpError(404, 'no such file', 'not_found');
+      if (!known) file = path.join(cfg.webDist, 'index.html');
       if (!existsSync(file)) throw new HttpError(404, 'web app not built: run npm run build:web', 'not_found');
       return serveFile(res, file, file.includes(`${path.sep}assets${path.sep}`) ? 'public, max-age=31536000, immutable' : 'no-cache');
     } catch (e) {
@@ -456,16 +616,24 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
   const botWss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
   const watchWss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 });
   server.on('upgrade', (req, socket, head) => {
-    const p = new URL(req.url ?? '/', 'http://x').pathname;
+    socket.on('error', () => socket.destroy());
+    const p = urlOf(req)?.pathname;
     if (p === '/bot') botWss.handleUpgrade(req, socket, head, (ws) => onBot(ws));
     else if (p === '/watch') watchWss.handleUpgrade(req, socket, head, (ws) => onWatch(ws, req));
     else socket.destroy();
   });
 
   const alive = new WeakMap<WebSocket, boolean>();
+  /** send, unless the other side has stopped reading: then the queue would only grow in memory */
+  const push = (ws: WebSocket, m: object) => {
+    if (ws.readyState !== ws.OPEN) return;
+    if (ws.bufferedAmount > MAX_QUEUE) return ws.terminate();
+    ws.send(JSON.stringify(m));
+  };
   /** open /watch/stream responses */
   const streams = new Set<http.ServerResponse>();
   const heartbeat = setInterval(() => {
+    for (const l of [signups, loginsByIp, loginsHere, resets, uploads]) l.sweep();
     for (const ws of [...botWss.clients, ...watchWss.clients]) {
       if (alive.get(ws) === false) { ws.terminate(); continue; }
       alive.set(ws, false);
@@ -475,8 +643,10 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
 
   function onBot(ws: WebSocket) {
     alive.set(ws, true);
+    // a broken or oversized frame ends that connection (ws closes it), never the server
+    ws.on('error', () => {});
     ws.on('pong', () => alive.set(ws, true));
-    const send = (m: BotServerMsg) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(m)); };
+    const send = (m: BotServerMsg) => push(ws, m);
     const conn = { send: (m: object) => send(m as BotServerMsg), close: () => ws.close() };
     const nonce = randomBytes(16).toString('hex');
     let bot: BotRow | undefined;
@@ -490,11 +660,15 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
     ws.on('message', (raw) => {
       if (++msgs > cfg.botRateLimit) { send({ type: 'error', code: 'rate_limited', message: `more than ${cfg.botRateLimit} messages per second`, fatal: true }); ws.close(); return; }
       let msg: BotClientMsg;
-      try { msg = JSON.parse(raw.toString()); } catch { return send({ type: 'error', code: 'bad_json', message: 'messages must be JSON objects' }); }
+      try {
+        msg = JSON.parse(raw.toString());
+        if (typeof msg !== 'object' || msg === null || Array.isArray(msg)) throw new Error('not an object');
+      } catch { return send({ type: 'error', code: 'bad_json', message: 'messages must be JSON objects' }); }
       if (!bot) {
         if (msg.type !== 'auth') return send({ type: 'error', code: 'unauthenticated', message: 'first message must be auth' });
-        const b = db.bot(String(msg.botId ?? ''));
-        if (!b || !checkAuthProof(b.secret, nonce, String(msg.proof ?? ''))) {
+        const b = typeof msg.botId === 'string' ? db.bot(msg.botId) : undefined;
+        // (a person's own seat is no bot: only the Play page moves it)
+        if (!b || b.kind === 'player' || !checkAuthProof(b.secret, nonce, typeof msg.proof === 'string' ? msg.proof : '')) {
           send({ type: 'error', code: 'bad_auth', message: 'unknown botId or wrong proof: proof = hex HMAC-SHA256(secret bytes, nonce bytes)', fatal: true });
           ws.close();
           return;
@@ -507,15 +681,16 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
         if (lobby.tableOf(b.id)) joinTable();
         return;
       }
+      if (!lobby.isCurrent(bot.id, conn)) return; // replaced by a newer connection
       switch (msg.type) {
-        case 'join': return joinTable(msg.tableId);
+        case 'join': return joinTable(typeof msg.tableId === 'string' ? msg.tableId : undefined);
         case 'leave': return lobby.leave(bot.id);
         case 'move': {
           const t = lobby.tableOf(bot.id);
           if (!t) return send({ type: 'error', code: 'not_seated', message: 'join a table first' });
-          return t.handleMove(bot.id, String(msg.hex ?? ''));
+          return t.handleMove(bot.id, typeof msg.hex === 'string' ? msg.hex : '');
         }
-        case 'ping': return send({ type: 'pong', t: Number(msg.t) || Date.now() });
+        case 'ping': return send({ type: 'pong', t: typeof msg.t === 'number' ? msg.t : Date.now() });
         default: return send({ type: 'error', code: 'bad_type', message: 'unknown message type' });
       }
     });
@@ -553,7 +728,11 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
     const conn: WatchConn = {
       userId: userOf(req)?.id,
       tableId: '',
-      send: (m) => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(m)}\n\n`); },
+      send: (m) => {
+        if (res.writableEnded || res.destroyed) return;
+        if (res.writableLength > MAX_QUEUE) return void res.destroy();
+        res.write(`data: ${JSON.stringify(m)}\n\n`);
+      },
     };
     lobby.addWatcher(conn, url.searchParams.get('table') ?? 't1');
     // Cloudflare closes a response that stays silent for 100 seconds
@@ -564,21 +743,27 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
       streams.delete(res);
       lobby.removeWatcher(conn);
     };
+    res.on('error', () => {});
     req.on('close', done);
   }
 
   function onWatch(ws: WebSocket, req: http.IncomingMessage) {
     alive.set(ws, true);
+    ws.on('error', () => {});
     ws.on('pong', () => alive.set(ws, true));
     const u = userOf(req);
-    const url = new URL(req.url ?? '/', 'http://x');
+    const url = urlOf(req)!; // (checked before the upgrade)
     const conn: WatchConn = {
       userId: u?.id,
       tableId: '',
-      send: (m) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(m)); },
+      send: (m) => push(ws, m),
     };
     lobby.addWatcher(conn, url.searchParams.get('table') ?? 't1');
+    let from = 0, msgs = 0;
     ws.on('message', (raw) => {
+      // a page sends one message per click; every one makes the server send a whole table back
+      if (Date.now() - from > 5000) { from = Date.now(); msgs = 0; }
+      if (++msgs > 40) return ws.terminate();
       try {
         const m = JSON.parse(raw.toString());
         if (m?.type === 'watch' && typeof m.tableId === 'string') lobby.watch(conn, m.tableId);

@@ -126,6 +126,52 @@ describe('hand engine', () => {
     expect(h.p(0).stack).toBe(530);
   });
 
+  it('short all-ins that add up to a full raise open the betting again', () => {
+    const h = new Hand(1, [{ seat: 0, botId: 'a', stack: 1000 }, { seat: 1, botId: 'b', stack: 52 }, { seat: 2, botId: 'c', stack: 1000 }, { seat: 3, botId: 'd', stack: 34 }], 2, 10, 20);
+    h.start(); // button 2, sb 3 (34 chips), bb 0, first 1
+    h.act(1, 'fold');
+    h.act(2, 'call'); // 20
+    h.act(3, 'allin'); // to 34: short
+    h.act(0, 'call');
+    expect(h.legal()).toMatchObject({ seat: 2, toCall: 14, canRaise: false });
+    const k = new Hand(3, [{ seat: 0, botId: 'a', stack: 52 }, { seat: 1, botId: 'b', stack: 1000 }, { seat: 2, botId: 'c', stack: 1000 }, { seat: 5, botId: 'd', stack: 34 }], 2, 10, 20);
+    k.start(); // button 2, sb 5 (34), bb 0 (52), first 1
+    k.act(1, 'call'); // 20
+    k.act(2, 'fold');
+    k.act(5, 'allin'); // to 34
+    k.act(0, 'allin'); // to 52: 32 more than seat 1 has in, a full raise of 20 and more
+    expect(k.legal()).toMatchObject({ seat: 1, toCall: 32, canRaise: false }); // nobody left who could answer a raise
+    const m = new Hand(4, [{ seat: 0, botId: 'a', stack: 52 }, { seat: 1, botId: 'b', stack: 1000 }, { seat: 2, botId: 'c', stack: 1000 }, { seat: 5, botId: 'd', stack: 34 }], 2, 10, 20);
+    m.start();
+    m.act(1, 'call');
+    m.act(2, 'call');
+    m.act(5, 'allin');
+    m.act(0, 'allin');
+    expect(m.legal()).toMatchObject({ seat: 1, toCall: 32, canRaise: true, minRaiseTo: 72 });
+  });
+
+  it('asks nobody to act when nothing is left to decide', () => {
+    // the big blind is all-in for less than the small blind already has in
+    const h = new Hand(1, [{ seat: 0, botId: 'a', stack: 1000 }, { seat: 1, botId: 'b', stack: 5 }], 0, 10, 20);
+    h.start();
+    expect(h.state).toBe('between');
+  });
+
+  it('all-in before the river: uncalled chips go back and the hands are shown, then the board comes', () => {
+    const h = new Hand(1, [{ seat: 0, botId: 'a', stack: 5000 }, { seat: 1, botId: 'b', stack: 300 }], 0, 10, 20);
+    h.start();
+    h.act(0, 'allin');
+    h.act(1, 'call');
+    h.drain();
+    expect(h.mustReveal).toBe(true);
+    h.reveal();
+    expect(h.drain()).toMatchObject([{ type: 'reveal', pot: 600, back: { seat: 0, amount: 4700, betTotal: 300, stack: 4700 }, reveals: [{ seat: 0 }, { seat: 1 }] }]);
+    expect(h.mustReveal).toBe(false);
+    while ((h.state as string) !== 'done') h.advance();
+    expect(h.drain().map((e) => e.type)).toEqual(['street', 'street', 'street', 'showdown', 'hand_end']);
+    expect(h.p(0).stack + h.p(1).stack).toBe(5300);
+  });
+
   it('random play conserves chips and always finishes', () => {
     const kinds: ActKind[] = ['fold', 'check', 'call', 'raise', 'allin'];
     for (let n = 0; n < 20000; n++) {

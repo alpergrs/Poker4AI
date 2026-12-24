@@ -18,6 +18,8 @@ export interface SeatInfo {
   modelUrl?: string;
   /** a person playing at a people table, not a bot */
   human?: boolean;
+  /** stands up when this hand is over */
+  leaving?: boolean;
 }
 
 /** State of the hand in progress, so a spectator joining mid-hand can draw the table */
@@ -28,7 +30,7 @@ export interface HandSnapshot {
   pot: number;
   players: { seat: number; stack: number; startStack: number; bet: number; folded: boolean; allIn: boolean }[];
   unranked: number[];
-  turn?: { seat: number; deadline: number };
+  turn?: { seat: number; deadline: number; leftMs?: number };
 }
 
 export type Street = 'flop' | 'turn' | 'river';
@@ -49,14 +51,20 @@ export type WatchEvent =
   | { type: 'hand_start'; handId: number; button: number; players: { seat: number; stack: number }[]; unranked: number[] }
   /** sent only to the signed-in owner of the bot in that seat; spectators never get live hole cards */
   | { type: 'my_cards'; handId: number; seat: number; cards: [Card, Card] }
-  | { type: 'turn'; handId: number; seat: number; deadline: number; toCall: number; minRaiseTo: number }
+  /** deadline is in the server's clock; leftMs is the same moment counted from now, for a reader whose clock is off */
+  | { type: 'turn'; handId: number; seat: number; deadline: number; leftMs?: number; toCall: number; minRaiseTo: number }
   | { type: 'action'; handId: number; seat: number; action: ActionKind; amount: number; betTotal: number; stack: number; timeout?: boolean }
   | { type: 'street'; handId: number; street: Street; board: Card[]; pot: number }
+  /**
+   * everybody is all-in before the river: the hands are turned up, then the rest of the board comes.
+   * back: the part of the last bet nobody could call, returned to its player
+   */
+  | { type: 'reveal'; handId: number; reveals: { seat: number; cards: [Card, Card] }[]; pot: number; back?: { seat: number; amount: number; betTotal: number; stack: number } }
   | { type: 'showdown'; handId: number; reveals: { seat: number; cards: [Card, Card]; handName: string }[] }
   | { type: 'hand_end'; handId: number; pots: PotResult[]; stacks: { seat: number; stack: number }[] }
   | { type: 'rebuy'; seat: number; stack: number }
   /** people tables, only to that person: it is your move */
-  | { type: 'my_turn'; handId: number; seat: number; deadline: number; toCall: number; canCheck: boolean; canRaise: boolean; minRaiseTo: number; maxRaiseTo: number; pot: number; stack: number; bet: number }
+  | { type: 'my_turn'; handId: number; seat: number; deadline: number; leftMs?: number; toCall: number; canCheck: boolean; canRaise: boolean; minRaiseTo: number; maxRaiseTo: number; pot: number; stack: number; bet: number }
   /** people tables, only to that person: your seat, chips or rating changed (moved table, stood up, ELO) */
   | { type: 'my_status'; reason: string }
   /** people tables, only to that person: you are the only person here, so the next hand starts when you ask (POST /api/play/next) */
