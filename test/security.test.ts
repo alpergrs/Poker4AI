@@ -105,8 +105,15 @@ describe('a server on the open internet', () => {
     // somebody signs up with an address that is not theirs; its owner is not locked out by that
     await signUp('Stranger', 'victim@example.test', 'the strangers password');
     expect((await signUp('Victim', 'victim@example.test', 'my own password')).status).toBe(201);
+    // a sign-up that is refused leaves the one that waits alone
+    expect((await signUp('Gökhan', 'victim@example.test', 'the strangers password')).json.error).toBe('name_taken');
     await confirmMail(app, base, 'victim@example.test', 'my own password');
     expect((await post('/api/login', { email: 'victim@example.test', password: 'the strangers password' })).status).toBe(401);
+  });
+
+  it('takes sign-ups only from its own pages, not from forms on other websites', async () => {
+    const r = await fetch(base + '/api/signup', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: '{"email":"f@example.test","name":"Form","password":"correct horse"}' });
+    expect(r.status).toBe(415);
   });
 
   it('slows down password guessing, and a forgotten password can be set anew', async () => {

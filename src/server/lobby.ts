@@ -131,7 +131,7 @@ export class Lobby {
         this.board = undefined;
         try { this.onHandComplete?.(rec); } catch (e) { console.error(`hand ${rec.handId} was not settled:`, e); }
       },
-      rebuy: (botId) => this.db.addRebuy(botId),
+      rebuy: (botId) => { this.db.addRebuy(botId); this.board = undefined; },
       seatChanged: () => {
         this.refreshRail(tableId);
         for (const f of this.seatListeners) f();
@@ -268,6 +268,7 @@ export class Lobby {
   refreshBot(b: BotRow) {
     const id = this.identity(b); // includes a rotated secret
     this.tableOf(b.id)?.updateIdentity(b.id, { ...id, modelUrl: id.modelUrl });
+    this.board = this.boardSlow = undefined; // its name and character are on the list
     if (b.kind === 'player') this.refreshRail();
   }
 

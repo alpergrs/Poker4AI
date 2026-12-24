@@ -98,7 +98,8 @@ export class Db {
     this.tx(() => {
       this.deleteSessionsBefore(now - 30 * 86400_000);
       // sign-ups nobody confirmed for a week
-      this.sql.prepare('delete from users where verified = 0 and created < ? and not exists (select 1 from bots where user_id = users.id)').run(now - 7 * 86400_000);
+      this.sql.prepare(`delete from users where verified = 0 and created < ? and coalesce(verify_expires, 0) < ? and coalesce(reset_expires, 0) < ?
+        and not exists (select 1 from bots where user_id = users.id)`).run(now - 7 * 86400_000, now, now);
       const old = this.sql.prepare(`select h.id from hands h where h.started < ? and not exists (
         select 1 from hand_players hp join bots b on b.id = hp.bot_id join users u on u.id = b.user_id
         where hp.hand_id = h.id and u.email <> 'house@poker4ai.invalid') limit 20000`).all(now - age) as { id: number }[];

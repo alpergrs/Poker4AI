@@ -127,7 +127,10 @@ export class People {
     const cur = this.lobby.tableOf(b.id);
     if (cur) {
       // Stay, or back from a short absence: take the seat again (a move to another table still happens)
-      if (!this.moving.has(u.id)) this.lobby.join(b);
+      if (!this.moving.has(u.id)) {
+        this.lobby.join(b);
+        this.remember(u.id, cur);
+      }
       return;
     }
     this.returning.delete(u.id);
@@ -144,6 +147,8 @@ export class People {
     const { b } = this.ensure(u);
     const seated = !!this.lobby.tableOf(b.id);
     this.returning.delete(u.id);
+    // they want to go: a restart must not sit them down again
+    this.db.updatePlayer(u.id, { seat_state: null });
     this.waiting.delete(u.id);
     this.moving.delete(u.id);
     // "you stand up when this hand is over": they still play it
@@ -190,7 +195,7 @@ export class People {
     const t = this.lobby.tableOf(b.id);
     if (!t || t.fastFor(b.id) === null) throw new PlayError(400, 'not_alone', 'superfast works only while you are the only person at your table');
     t.setFast(b.id, on);
-    this.db.updatePlayer(u.id, { seat_state: JSON.stringify({ fast: on }) });
+    this.remember(u.id, t);
   }
 
   /** the table where this person is the host (the first person to sit down there) */
@@ -206,7 +211,7 @@ export class People {
     const { b } = this.ensure(u);
     const t = this.lobby.tableOf(b.id);
     if (!t?.waitsFor(b.id)) return;
-    if (!t.opponentsOf(b.id)) throw new PlayError(400, 'nobody', 'nobody to play against: press + Bot on an empty chair');
+    if (!t.opponentsOf(b.id)) throw new PlayError(400, 'nobody', 'nobody to play against yet');
     t.next(b.id);
   }
 
@@ -228,7 +233,7 @@ export class People {
       const r = this.lobby.seatPlayer(b, t, this.db.player(userId)!.chips);
       if (!('error' in r)) {
         this.waiting.delete(userId);
-        this.db.updatePlayer(userId, { seat_state: JSON.stringify({ fast: !!t.fastFor(b.id) }) });
+        this.remember(userId, t);
         this.notify(userId, 'seated');
         return;
       }
@@ -239,6 +244,11 @@ export class People {
     const houseSeats = t.snapshot().seats.filter((s) => s.ownerId === this.lobby.houseUserId);
     const house = houseSeats.find((s) => s.seat === 1 || s.seat === 4) ?? houseSeats.pop();
     if (house && !house.leaving) this.lobby.leave(house.botId, 'made room', true);
+  }
+
+  /** they sit at a table: after a server restart they get a seat again (see comeBack) */
+  private remember(userId: string, t: Table) {
+    this.db.updatePlayer(userId, { seat_state: JSON.stringify({ fast: !!t.fastFor(this.db.player(userId)!.bot_id) }) });
   }
 
   private attach(userId: string, b: BotRow) {
@@ -323,6 +333,7 @@ export class People {
       if (this.lobby.isOnline(userId)) return;
       this.waiting.delete(userId);
       this.moving.delete(userId);
+      this.db.updatePlayer(userId, { seat_state: null });
       this.lobby.tableOf(p.bot_id)?.disconnect(p.bot_id);
     }, grace));
   }
@@ -333,6 +344,7 @@ export class People {
     const u = this.db.userById(userId);
     if (!r || !u) return;
     this.returning.delete(userId);
+    this.db.updatePlayer(userId, { seat_state: null }); // written again when they sit
     if (r.until < Date.now()) return;
     try {
       this.sit(u);

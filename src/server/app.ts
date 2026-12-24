@@ -72,6 +72,8 @@ function readBody(req: http.IncomingMessage, limit: number): Promise<Buffer> {
 async function readJson(req: http.IncomingMessage): Promise<Record<string, unknown>> {
   const b = await readBody(req, 64 * 1024);
   if (!b.length) return {};
+  // a form on somebody else's website can post text to this address, but not with this type
+  if (!/^application\/json\b/i.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'send Content-Type: application/json', 'bad_type');
   try {
     const v = JSON.parse(b.toString('utf8'));
     if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new Error();
@@ -260,22 +262,27 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
       // new password can confirm it), and its name is free for the same browser, or once its link
       // has expired: somebody who mistyped their email is not locked out by their own name.
       const mine = cookie(req, 'p4ai_signup');
-      const free = (o: UserRow | undefined, sameEmail: boolean) => {
-        if (o && !o.verified && (sameEmail || (o.verify_expires ?? 0) < Date.now() || (mine && o.signup_hash === sha(mine)))) db.deleteUnconfirmed(o.id);
+      const holders = () => {
+        const byEmail = db.userByEmail(email);
+        const byName = db.userById(db.userNames().find((x) => plain(x.name) === plain(name))?.id ?? '');
+        if (byEmail?.verified) throw new HttpError(409, 'an account with this email exists: sign in, or set a new password', 'email_taken');
+        const free = !byName || byName.id === byEmail?.id || (!byName.verified && ((byName.verify_expires ?? 0) < Date.now() || (!!mine && byName.signup_hash === sha(mine))));
+        if (!free) throw new HttpError(409, 'that name is taken', 'name_taken');
+        return [byEmail, byName].filter((o): o is UserRow => !!o);
       };
-      const byName = () => db.userNames().find((x) => plain(x.name) === plain(name));
-      free(db.userByEmail(email), true);
-      free(db.userById(byName()?.id ?? ''), false);
-      if (db.userByEmail(email)) throw new HttpError(409, 'an account with this email exists: sign in, or set a new password', 'email_taken');
-      if (byName()) throw new HttpError(409, 'that name is taken', 'name_taken');
+      holders();
       const passHash = await hashPassword(password);
-      // (again: somebody else may have signed up while the password was hashed)
-      if (db.userByEmail(email) || byName()) throw new HttpError(409, 'that email or name was taken just now', 'name_taken');
+      // (asked again: somebody else may have signed up while the password was hashed)
+      const replaced = holders();
       const u: UserRow = {
         id: id('u_'), email, name, pass_hash: passHash, created: Date.now(),
         verified: 0, is_admin: 0, verify_token: null, verify_expires: null,
       };
-      db.createUser(u);
+      // the old sign-up goes only now that the new one takes its place
+      db.tx(() => {
+        for (const o of replaced) db.deleteUnconfirmed(o.id);
+        db.createUser(u);
+      });
       // the browser that signed up confirms with one click; any other one is asked for the password
       const browser = randomBytes(24).toString('hex');
       db.updateUser(u.id, { signup_hash: sha(browser) });
@@ -351,9 +358,14 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
       const password = String(body.password ?? '');
       checkNewPassword(password);
       const hash = sha(String(body.token ?? ''));
+      const owner = () => {
+        const u = db.userByReset(hash, Date.now());
+        if (!u) throw new HttpError(400, 'this link has expired or was already used: ask for a new one', 'bad_token');
+        return u;
+      };
+      owner(); // before the work of hashing, and again after it: the link works once
       const passHash = await hashPassword(password);
-      const u = db.userByReset(hash, Date.now());
-      if (!u) throw new HttpError(400, 'this link has expired or was already used: ask for a new one', 'bad_token');
+      const u = owner();
       db.updateUser(u.id, { pass_hash: passHash });
       db.setReset(u.id, null, null);
       if (!u.verified) confirmed(u); // the mail reached them, so the address is theirs
@@ -439,8 +451,6 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
       const sig = req.headers['x-signature'];
       if (b.kind === 'player') throw new HttpError(404, 'no such bot', 'not_found');
       if (sig === undefined) ownBot(req, botId); // owner session instead of a bot signature
-      if (uploads.full(botId)) throw new HttpError(429, 'too many uploads for this bot, try again in an hour', 'rate_limited');
-      uploads.add(botId);
       const buf = await readBody(req, cfg.model.maxBytes);
       if (sig !== undefined) {
         const nonce = String(req.headers['x-nonce'] ?? '');
@@ -453,6 +463,9 @@ export function createApp(cfg: Config, dbFile = path.join(cfg.dataDir, 'poker4ai
           throw new HttpError(401, 'X-Signature does not match', 'bad_signature');
         }
       }
+      // (counted only now that it is known to be the owner or the bot)
+      if (uploads.full(botId)) throw new HttpError(429, 'too many uploads for this bot, try again in an hour', 'rate_limited');
+      uploads.add(botId);
       const check = checkGlb(buf, cfg.model);
       if (!check.ok) throw new HttpError(422, check.error, 'bad_model');
       const file = path.join(modelDir, check.info.sha256 + '.glb');

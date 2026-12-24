@@ -258,6 +258,7 @@ export class Table {
   private removeSeat(seat: number, reason: string) {
     const s = this.seats[seat]!;
     this.seats[seat] = null;
+    if (this.nextWait === s.id.botId) this.nextWait = null; // sitting down again starts afresh
     this.hooks.publish({ type: 'seat_leave', seat });
     this.hooks.toBot(s.id.botId, { type: 'left', tableId: this.id, reason });
     this.hooks.seatChanged?.();
@@ -403,7 +404,7 @@ export class Table {
   private pace(ms: number) {
     if (!this.fast) return ms;
     const p = this.hand?.players.find((x) => this.seats[x.seat]?.id.botId === this.fastBy);
-    return Math.round(ms * (!p || p.folded ? 0.3 : 0.55));
+    return Math.round(ms * (!p || p.folded ? 0.3 : 0.45));
   }
 
   private maybeStart(soon = false) {
@@ -457,7 +458,7 @@ export class Table {
       this.hooks.toOwner(s.id.ownerId, ev);
     }
     this.flush();
-    this.later(this.cfg.streetDelayMs, () => this.step());
+    this.later(this.pace(this.cfg.streetDelayMs), () => this.step());
   }
 
   private flush() {
@@ -551,6 +552,7 @@ export class Table {
     if (s?.id.human && timeout && s.connected && !s.leaving && this.cfg.sitOutAfter && ++s.timeouts >= this.cfg.sitOutAfter) {
       s.leaving = true;
       s.leaveReason = 'sat out';
+      this.hooks.publish({ type: 'seat_update', seat: this.seatInfo(seat) });
     }
     const L = h.legal();
     h.act(seat, L.canCheck ? 'check' : 'fold', 0, timeout);

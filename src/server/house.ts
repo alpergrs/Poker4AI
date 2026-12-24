@@ -160,7 +160,8 @@ export class House {
       const real = seats.filter((s) => s.ownerId !== this.userId && s.botConnected);
       const show = t === stage && !real.length && now < this.showUntil;
       const delayMs = show ? Math.min(1000, this.cfg.house.delayMs) : this.cfg.house.delayMs;
-      let want = real.length ? Math.max(0, this.cfg.house.fillTo - real.length) : show ? this.cfg.house.fillTo : 0;
+      // (one fewer on show: two bots of one owner that come together find two free seats)
+      let want = real.length ? Math.max(0, this.cfg.house.fillTo - real.length) : show ? Math.max(2, this.cfg.house.fillTo - 1) : 0;
       // a choice counts while the person who made it is the host; the next one starts afresh
       const host = t.hostBotId();
       if (!real.length || (host && this.chosen.has(t.id) && this.chosen.get(t.id)!.host !== host)) { this.chosen.delete(t.id); this.sentAway.delete(t.id); }

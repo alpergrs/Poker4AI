@@ -101,7 +101,14 @@ function Switch-Folder($new, $old) {
     $aside = "$old-old"
     if (Test-Path $aside) { Remove-Item $aside -Recurse -Force }
     if (Test-Path $old) { Rename-Item $old (Split-Path -Leaf $aside) }
-    Move-Item $new $old
+    # a virus scanner may still be reading a file that was just written: try for a while
+    for ($i = 1; ; $i++) {
+        try { Move-Item $new $old -ErrorAction Stop; break } catch {
+            if ($i -lt 10) { Start-Sleep -Seconds 1; continue }
+            if ((Test-Path $aside) -and -not (Test-Path $old)) { Rename-Item $aside (Split-Path -Leaf $old) }
+            throw
+        }
+    }
     if (Test-Path $aside) { Remove-Item $aside -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
